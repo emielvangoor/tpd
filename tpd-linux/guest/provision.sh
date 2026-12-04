@@ -27,6 +27,8 @@ nix flake lock path:/etc/tpd-linux/gpu
 nix profile add --option sandbox false --profile /nix/var/nix/profiles/gpu path:/etc/tpd-linux/gpu
 jq '{version: 2, flakes: [{from: {type: "indirect", id: "nixpkgs"}, to: .nodes.nixpkgs.locked}]}' \
     /etc/tpd-linux/gpu/flake.lock >/etc/nix/registry.json
+# The legacy CLI (nix-shell -p, <nixpkgs>) resolves through the same pin.
+echo "nix-path = nixpkgs=flake:nixpkgs" >>/etc/nix/nix.conf
 # The desktop, from the same nixpkgs (one glibc, so all of it loads the Nix-built Venus driver):
 # Hyprland (patched, /etc/tpd-linux/gpu#hyprland), its terminal and launcher, and waypipe, which
 # reads Hyprland's GPU buffers (DMABUFs) through Vulkan.
