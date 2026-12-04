@@ -1,7 +1,7 @@
 #!/bin/sh
-# Starts a throwaway guest running tpd instead of the macOS desktop, for development:
-# builds and stages everything, boots a windowed clone of `golden`, installs tpd, boots out
-# WindowServer and loginwindow and starts the dev.tpd.tpd job.
+# Starts a throwaway guest that boots straight into tpd, for development: builds and stages
+# everything, boots a windowed clone of `golden`, installs tpd with the full machine policy
+# (takeover.sh on) and reboots it into tpd's login screen.
 #
 #   scripts/dev-guest.sh            # prints the clone name
 #
@@ -30,12 +30,20 @@ for _ in $(seq 1 100); do
     sleep 3
 done
 
+# The full machine policy (takeover.sh on: WindowServer and loginwindow off, tpd at boot, the AMFI
+# boot-arg tpd-session's console-user entitlement needs), then a reboot into tpd's login screen.
 "$tpdvm" exec "$clone" -- sh -c '
     sh "/Volumes/My Shared Files/install-tpd.sh" >/dev/null
-    launchctl bootout system/com.apple.WindowServer 2>/dev/null
-    launchctl bootout system/com.apple.loginwindow 2>/dev/null
-    for _ in $(seq 1 30); do pgrep -x WindowServer >/dev/null || break; sleep 1; done
-    launchctl kickstart system/dev.tpd.tpd
-    for _ in $(seq 1 30); do grep -q "HID input opened" /var/log/tpd.log 2>/dev/null && break; sleep 0.5; done
-    grep -q "HID input opened" /var/log/tpd.log || { cat /var/log/tpd.log >&2; exit 1; }'
+    sh "/Volumes/My Shared Files/takeover.sh" on >/dev/null
+    : > /var/log/tpd.log
+    (sleep 1; reboot) >/dev/null 2>&1 &'
+sleep 30
+for _ in $(seq 1 60); do
+    "$tpdvm" exec "$clone" -- grep -q "greeter started" /var/log/tpd.log 2>/dev/null && break
+    sleep 3
+done
+"$tpdvm" exec "$clone" -- grep -q "greeter started" /var/log/tpd.log || {
+    "$tpdvm" exec "$clone" -- cat /var/log/tpd.log >&2
+    exit 1
+}
 echo "$clone"

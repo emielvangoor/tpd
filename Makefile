@@ -2,9 +2,9 @@
 # targets drive that guest (the one `make up`/`make guest` started, named in ~/.tpd/guest).
 #
 #   make setup      once: Homebrew packages, xkbcommon, waypipe, build, Linux VM image
-#   make up         start a guest running tpd, wired to the Linux VM (shell: waybar, fuzzel, …)
+#   make up         start a guest that boots into tpd, wired to the Linux VM (waybar, fuzzel, …)
 #   make user       create a test account in the guest (ACCOUNT=tpdtest PASSWORD=tpd-login-2026)
-#   make boot       make the guest boot straight into tpd, and reboot it
+#   make desktop    switch the guest back to the macOS desktop (make boot returns to tpd)
 #   make stop       stop the Linux VM and the guest
 #
 # `make help` lists everything.
@@ -30,7 +30,7 @@ help:
 	@echo "make linux         (re)wire the Linux VM to the running guest; restarts tpd"
 	@echo "make deploy        build and install into the running guest; restarts tpd"
 	@echo "make user          create ACCOUNT/PASSWORD in the guest ($(ACCOUNT) / $(PASSWORD))"
-	@echo "make boot          guest boots straight into tpd (takeover on), reboot"
+	@echo "make boot          guest boots straight into tpd again after make desktop, reboot"
 	@echo "make desktop       guest boots into the macOS desktop again (takeover off), reboot"
 	@echo "make app APP=...   start a Linux app (default: foot)"
 	@echo "make log           follow tpd's log in the guest"
