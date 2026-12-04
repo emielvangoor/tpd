@@ -1,0 +1,162 @@
+# tpd
+
+**A Linux desktop on an Apple Silicon Mac, with macOS reduced to the hypervisor underneath.**
+
+tpd replaces WindowServer and loginwindow. It owns the display, the GPU and the input devices
+itself, logs users in, and shows one fullscreen window: a Hyprland desktop running in a Linux VM on
+the same machine, rendered on the Mac's GPU. No Finder, Dock, menu bar or macOS login screen is
+ever drawn. The goal is Omarchy, the Hyprland-based setup, on MacBooks that Asahi Linux does not
+support.
+
+![Hyprland with the Noctalia shell and Ghostty, shown by tpd](docs/screenshots/desktop.png)
+
+*Hyprland 0.57 with the Noctalia shell and Ghostty, running in the Linux VM and shown fullscreen
+by tpd in a macOS guest without WindowServer. Everything is rendered on the Mac's GPU.*
+
+> **Status: development, in VMs only.** Everything here runs in a macOS *guest* VM driven by our
+> own harness (`tpdvm`). tpd needs SIP off and a boot-arg on the machine it runs on and takes the
+> display away from macOS: **never run it on your own Mac**. Real hardware is the next stage.
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph Mac["macOS (no WindowServer, no loginwindow)"]
+    T["tpd: IOMobileFramebuffer + Metal, IOHID input, login (PAM)"]
+    S["tpd-session: the user's macOS session"]
+    K["tpd-linux: libkrun VM runner, virtio-gpu"]
+    G["virglrenderer (Venus) on KosmicKrisp: Vulkan on Metal"]
+  end
+  subgraph VM["Linux VM (Alpine + Nix)"]
+    H["Hyprland (nested Wayland backend)"]
+    A["Ghostty, Noctalia, Firefox, …"]
+    Z["Mesa: Zink (OpenGL 4.6) on Venus (Vulkan)"]
+  end
+  A -- "dma-bufs" --> H
+  A --> Z
+  H --> Z
+  Z -- "virtio-gpu" --> G
+  G --> GPU["Apple GPU"]
+  H -- "waypipe (dev) / zero-copy (stage 4)" --> T
+  T -- "keys, pointer" --> H
+  T --> S
+  K --> VM
+```
+
+- **Display, GPU, input on macOS without WindowServer.** tpd opens the panel through the private
+  `IOMobileFramebuffer` API, composites with Metal into IOSurfaces, and reads keyboards and
+  pointers through IOHIDManager ([P1](docs/probes/p1-iomfb.md), [P2](docs/probes/p2-metal.md),
+  [P4](docs/probes/p4-input.md)).
+- **Booting without WindowServer.** WindowServer and loginwindow are kept from starting with a
+  sticky `launchctl disable`; tpd runs as a launchd system job in their place
+  ([P3](docs/probes/p3-no-windowserver.md), [M5](docs/milestones/m5.md)).
+- **Login.** tpd serves the greetd IPC protocol to its own login screen (`tpd-greeter`), and
+  `tpd-session` creates the session loginwindow would: PAM, audit session, the user's launchd
+  domain, console user, unlocked keychain ([P5](docs/probes/p5-session.md)). Every phase idles
+  at 0.0% CPU.
+- **The desktop is Hyprland, nested.** A headless Linux VM (libkrun) runs Hyprland on its Wayland
+  backend as one fullscreen client of tpd. Hyprland owns every keybind; tpd keeps only
+  Ctrl+Alt+Backspace (log out). tpd itself offers nothing but what Hyprland's backend binds:
+  `wl_compositor` 6, `wl_shm`, linux-dmabuf, xdg-shell and `wl_seat`.
+- **The GPU path.** Apps in the VM render with Mesa's Venus (Vulkan) and Zink (OpenGL 4.6 / ES 3.2
+  on Venus). libkrun's virtio-gpu hands the Vulkan commands to virglrenderer on the Mac, which runs
+  them on KosmicKrisp, Mesa's Vulkan driver on Metal. Apps present to Hyprland as dma-bufs that the
+  GPU renders in place; the host emulates dma-bufs with exported Metal heaps.
+
+## What works
+
+| | |
+|---|---|
+| Boot straight into tpd, login screen, real macOS user session, logout | ✅ ([M5](docs/milestones/m5.md)) |
+| Hyprland 0.57 nested in tpd, rendered at the panel's scale | ✅ |
+| OpenGL 4.6 / ES 3.2 and Vulkan 1.4 in the VM on the Apple GPU (M4 Pro) | ✅ |
+| Ghostty and Noctalia (desktop shell) in Hyprland on the GPU; Firefox (Alpine's build, which renders on the CPU) | ✅ |
+| Apps present to Hyprland as GPU dma-bufs, no read-back | ✅ |
+| Apps installed with Nix (`nix profile add nixpkgs#…`) share the GPU drivers' glibc | ✅ |
+| Idle Linux VM with Hyprland and Noctalia | ~0.3% host CPU |
+| Hyprland's output to tpd without a copy (cross-domain, Metal memory) | stage 4 |
+| Real hardware: internal panel, keyboard and trackpad, sleep | stage 4 |
+| "tpd now": take over a running Mac until the next reboot | stage 5 |
+| Omarchy's own configs, themes and keybinds | stage 6 |
+
+![GPU-rendered apps in nested Hyprland](docs/screenshots/gpu-apps.png)
+
+*es2gears (OpenGL ES through Zink on Venus) presenting to Hyprland as a dma-buf, next to
+Ghostty.*
+
+The full plan, decisions and risks are in
+[docs/plans/2026-12-04-nested-hyprland.md](docs/plans/2026-12-04-nested-hyprland.md).
+
+## What we patched
+
+Making the GPU path work on a Mac took changes across the stack. Each patch is documented, with
+the failure it fixes, in [third_party/README.md](third_party/README.md). The main ones:
+
+| Where | What |
+|---|---|
+| KosmicKrisp (Mesa's Vulkan on Metal) | RGB32 texel buffers on Apple GPUs before family 11 (needed for OpenGL 4.x through Zink); transform feedback (upstream MR) |
+| virglrenderer 1.3.0 | dma-buf emulation with Metal heaps and the emulated LINEAR modifier; Metal resources shared across Venus contexts; Metal heap blobs mapped without a Vulkan import (a residency-set leak that killed the VM after ~70 min) |
+| libkrun | host-visible GPU memory mapping on macOS |
+| Mesa in the VM | Venus blob alignment for libkrun; Zink's LINEAR modifier usage for dma-buf import and export; the Wayland WSI advertising only usage a native dma-buf image can have; Zink waiting for a window's in-flight presents before it goes |
+| aquamarine (Hyprland's backend library) | the Wayland backend renders at the parent's preferred buffer scale |
+| waypipe-darwin | dma-bufs recreated in shared memory on macOS |
+| Smithay | macOS fixes (keymaps in POSIX shm, shm name length) |
+
+## Repository
+
+| Path | What |
+|---|---|
+| [`tpd/`](tpd) | the compositor host: IOMFB output, Metal renderer, IOHID input, login, Wayland (Smithay) |
+| [`tpd-greeter/`](tpd-greeter) | the login screen, a fullscreen Wayland client speaking greetd IPC |
+| [`tpd-session/`](tpd-session) | root helper that creates a macOS login session (PAM, audit, launchd, keychain) |
+| [`tpd-linux/`](tpd-linux) | the Linux VM: image builder, libkrun runner with virtio-gpu, launch agent, relays; [`guest/`](tpd-linux/guest) holds the VM's provisioning, Hyprland config and the Mesa/Hyprland flake |
+| [`tpd-demo-client/`](tpd-demo-client) | a minimal Wayland client for bring-up |
+| [`tpdvm/`](tpdvm) | Swift harness on Virtualization.framework: golden macOS guests, clones, `exec` over vsock, the takeover script |
+| [`scripts/`](scripts) | builds of libkrun + virglrenderer, KosmicKrisp, waypipe, xkbcommon; dev wiring |
+| [`third_party/`](third_party) | vendored Smithay and all patches |
+| [`docs/`](docs) | probes P1–P5, milestones M1–M5, the design and plan B |
+
+## Development
+
+Requirements: an Apple Silicon Mac on macOS 27, Xcode command line tools, Rust, Homebrew. All of
+tpd runs in macOS guest VMs; the Linux VM runs on the host next to them.
+
+```sh
+make setup        # once: Homebrew packages, build libkrun/virglrenderer/KosmicKrisp/waypipe, the Linux VM image
+make up           # a macOS guest that boots into tpd, wired to the Linux VM: tpd's login screen in a window
+make user         # a test account in the guest (tpdtest / tpd-login-2026)
+```
+
+The golden macOS guest every clone starts from is built once per macOS version
+([docs/m0-golden.md](docs/m0-golden.md)). Day to day:
+
+| Command | |
+|---|---|
+| `make deploy` | build and install tpd into the running guest (restarts tpd) |
+| `make linux` | restart the Linux VM and wire it to the guest (restarts tpd) |
+| `make linux-image` | rebuild the Linux VM image: Alpine, Nix, the patched Mesa, Hyprland, Noctalia (~20–30 min) |
+| `make app APP=…` | start an app in the session's Hyprland |
+| `make log` / `make status` | tpd's log, guest and VM state |
+| `make check` | clippy and all tests |
+| `make stop` | stop the Linux VM and the guest |
+
+In the session, `nix profile add nixpkgs#<app>` installs an app that survives VM restarts; an
+image rebuild starts the VM from scratch.
+
+## Prior art and thanks
+
+[Smithay](https://github.com/Smithay/smithay), [libkrun](https://github.com/containers/libkrun),
+[virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) with startergo's
+[macOS tap](https://github.com/startergo/homebrew-virglrenderer) and
+[OmacVM](https://github.com/gillesgoetsch/OmacVM)'s runtime patches,
+[Mesa](https://gitlab.freedesktop.org/mesa/mesa) (KosmicKrisp, Venus, Zink),
+[waypipe-darwin](https://github.com/J-x-Z/waypipe-darwin), [Hyprland](https://hypr.land),
+[Noctalia](https://github.com/noctalia-dev/noctalia), [Omarchy](https://omarchy.org),
+[MacWSBootingGuide](https://github.com/khanhduytran0/MacWSBootingGuide) (IOMobileFramebuffer),
+Wawona and [Asahi Linux](https://asahilinux.org) for what they documented about Apple's display
+stack.
+
+## License
+
+No license has been chosen yet: all rights reserved. Third-party code and patches keep their own
+licenses (see [third_party/README.md](third_party/README.md)).
