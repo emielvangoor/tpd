@@ -2,6 +2,7 @@
 //! Metal and reads keyboards and pointers through IOHIDManager.
 
 mod config;
+mod dmabuf;
 mod handlers;
 mod input;
 mod iomfb;

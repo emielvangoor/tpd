@@ -1,10 +1,12 @@
 //! Compositor state: outputs, workspaces, focus, input dispatch, keybindings and the scene that
 //! is drawn every frame. Protocol handlers live in `handlers.rs`.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::utils::{RendererSurfaceStateUserData, on_commit_buffer_handler};
 use smithay::desktop::utils::send_frames_surface_tree;
@@ -19,12 +21,14 @@ use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::ObjectId;
+use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_shm;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Transform};
 use smithay::wayland::compositor::{CompositorState, TraversalAction, with_states, with_surface_tree_downward};
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
+use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState, get_dmabuf};
 use smithay::wayland::foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListState};
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::seat::WaylandFocus;
@@ -38,6 +42,7 @@ use smithay::wayland::viewporter::ViewporterState;
 use tracing::{info, warn};
 
 use crate::config::Config;
+use crate::dmabuf::Mapping;
 use crate::input::InputEvent;
 use crate::iomfb::Framebuffer;
 use crate::layout::{self, Direction, Layout};
@@ -120,6 +125,8 @@ pub struct Tpd {
     _xdg_decoration_state: XdgDecorationState,
     pub layer_shell_state: WlrLayerShellState,
     pub shm_state: ShmState,
+    pub dmabuf_state: DmabufState,
+    _dmabuf_global: DmabufGlobal,
     pub seat_state: SeatState<Tpd>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
@@ -147,6 +154,8 @@ pub struct Tpd {
     pub foreign_toplevels: HashMap<ObjectId, ForeignToplevelHandle>,
 
     textures: HashMap<ObjectId, SurfaceTexture>,
+    /// DMABUFs mapped by their wl_buffer, unmapped when the buffer is destroyed.
+    pub dmabuf_mappings: HashMap<ObjectId, Mapping>,
     pointer_location: Point<f64, Logical>,
     /// HID buttons currently down; devices may report a button in several elements.
     pressed_buttons: HashSet<u32>,
@@ -210,14 +219,17 @@ impl Tpd {
         output.create_global::<Tpd>(&display);
 
         let cursor = renderer.upload_rgba(&cursor_arrow(), CURSOR_WIDTH, CURSOR_HEIGHT)?;
+        let (dmabuf_state, dmabuf_global) = crate::dmabuf::create_global(&display)?;
         let logical = output_logical_size(&output);
         let pointer_location = ((logical.0 / 2) as f64, (logical.1 / 2) as f64).into();
         Ok(Self {
-            compositor_state: CompositorState::new::<Tpd>(&display),
+            compositor_state: CompositorState::new_v6::<Tpd>(&display),
             xdg_shell_state: XdgShellState::new::<Tpd>(&display),
             _xdg_decoration_state: XdgDecorationState::new::<Tpd>(&display),
             layer_shell_state: WlrLayerShellState::new::<Tpd>(&display),
             shm_state: ShmState::new::<Tpd>(&display, []),
+            dmabuf_state,
+            _dmabuf_global: dmabuf_global,
             data_device_state: DataDeviceState::new::<Tpd>(&display),
             primary_selection_state: PrimarySelectionState::new::<Tpd>(&display),
             foreign_toplevel_state: ForeignToplevelListState::new::<Tpd>(&display),
@@ -247,6 +259,7 @@ impl Tpd {
             layer_focus: None,
             foreign_toplevels: HashMap::new(),
             textures: HashMap::new(),
+            dmabuf_mappings: HashMap::new(),
             pointer_location,
             pressed_buttons: HashSet::new(),
             intercepted_keys: HashSet::new(),
@@ -751,31 +764,51 @@ impl Tpd {
             return;
         }
         let reuse = self.textures.remove(&id).map(|existing| existing.texture);
-        let uploaded = with_buffer_contents(&buffer, |pointer, length, data| {
-            let opaque = match data.format {
-                wl_shm::Format::Argb8888 => false,
-                wl_shm::Format::Xrgb8888 => true,
-                other => anyhow::bail!("unsupported shm format {other:?}"),
-            };
-            let pixels =
-                unsafe { std::slice::from_raw_parts(pointer.add(data.offset as usize), length - data.offset as usize) };
-            self.renderer.upload(
-                reuse,
-                pixels,
-                data.width as usize,
-                data.height as usize,
-                data.stride as usize,
-                opaque,
-            )
-        });
+        let uploaded = match get_dmabuf(&buffer) {
+            Ok(dmabuf) => self.upload_dmabuf(&buffer, dmabuf, reuse),
+            Err(_) => with_buffer_contents(&buffer, |pointer, length, data| {
+                let opaque = match data.format {
+                    wl_shm::Format::Argb8888 => false,
+                    wl_shm::Format::Xrgb8888 => true,
+                    other => anyhow::bail!("unsupported shm format {other:?}"),
+                };
+                let pixels =
+                    unsafe { std::slice::from_raw_parts(pointer.add(data.offset as usize), length - data.offset as usize) };
+                self.renderer.upload(
+                    reuse,
+                    pixels,
+                    data.width as usize,
+                    data.height as usize,
+                    data.stride as usize,
+                    opaque,
+                )
+            })
+            .map_err(|error| anyhow!("neither a shm buffer nor a DMABUF: {error}"))
+            .and_then(|uploaded| uploaded),
+        };
         match uploaded {
-            Ok(Ok(texture)) => {
+            Ok(texture) => {
                 self.textures.insert(id, SurfaceTexture { texture, commit });
             }
-            Ok(Err(error)) => warn!("buffer of {id} not imported: {error:#}"),
-            Err(error) => warn!("buffer of {id} is not a shm buffer: {error}"),
+            Err(error) => warn!("buffer of {id} not imported: {error:#}"),
         }
         self.needs_redraw = true;
+    }
+
+    /// Uploads a DMABUF, mapped on its first use and kept mapped while the buffer lives.
+    fn upload_dmabuf(&mut self, buffer: &WlBuffer, dmabuf: &Dmabuf, reuse: Option<Texture>) -> Result<Texture> {
+        let mapping = match self.dmabuf_mappings.entry(buffer.id()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Mapping::new(dmabuf)?),
+        };
+        self.renderer.upload(
+            reuse,
+            mapping.pixels(),
+            mapping.width,
+            mapping.height,
+            mapping.stride,
+            mapping.opaque,
+        )
     }
 
     // MARK: drawing

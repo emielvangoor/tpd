@@ -5,7 +5,7 @@ set -eu
 
 apk update
 apk add --no-progress \
-    waypipe socat dbus tzdata jq \
+    socat dbus tzdata jq \
     foot fuzzel waybar mako libnotify \
     firefox \
     mesa-dri-gallium font-dejavu font-noto-cjk adwaita-icon-theme \
@@ -27,6 +27,9 @@ nix flake lock path:/etc/tpd-linux/gpu
 nix profile add --option sandbox false --profile /nix/var/nix/profiles/gpu path:/etc/tpd-linux/gpu
 jq '{version: 2, flakes: [{from: {type: "indirect", id: "nixpkgs"}, to: .nodes.nixpkgs.locked}]}' \
     /etc/tpd-linux/gpu/flake.lock >/etc/nix/registry.json
+# waypipe from the same nixpkgs: it reads GPU buffers (DMABUFs) through Vulkan, and only a glibc
+# program can load the Nix-built Venus driver.
+nix profile add --profile /nix/var/nix/profiles/default nixpkgs#waypipe
 # The Mesa build's toolchain (LLVM, clang, rustc: ~5.7 GB) is not part of the drivers' closure.
 nix store gc
 echo "tpd-linux: provisioned $(apk info | wc -l) packages, $(nix --version), nixpkgs $(jq -r .nodes.nixpkgs.locked.rev /etc/tpd-linux/gpu/flake.lock)"

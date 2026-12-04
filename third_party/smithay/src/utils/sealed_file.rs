@@ -63,10 +63,14 @@ impl SealedFile {
         let mut rng = rand::rng();
 
         // `memfd_create` isn't available. Instead, try `shm_open` with a randomized name, and
-        // loop a couple times if it exists.
+        // loop a couple times if it exists. macOS limits the name to 31 bytes (PSHMNAMLEN); it
+        // only labels the object, so a long one is cut to leave room for the random suffix.
+        const MAX_NAME: usize = 31;
+        const SUFFIX: usize = 8;
+        let label = &name.to_bytes()[..name.to_bytes().len().min(MAX_NAME - SUFFIX)];
         let mut n = 0;
         let (shm_name, file) = loop {
-            let mut shm_name = name.to_bytes().to_owned();
+            let mut shm_name = label.to_owned();
             shm_name.push(b'-');
             shm_name.extend((0..7).map(|_| rng.sample(Alphanumeric)));
             let fd = shm::open(

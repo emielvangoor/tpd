@@ -24,7 +24,7 @@ while [ ! -S /nix/var/nix/daemon-socket/socket ]; do sleep 0.05; done
 su -s /bin/sh -c ". /etc/tpd-linux/session; dbus-daemon --session --address=\$DBUS_SESSION_BUS_ADDRESS --fork --nopidfile" tpd
 # Without a command `waypipe server` runs $SHELL; an idle child keeps the display socket, which
 # accepts every client (no --oneshot), alive for the whole session.
-su -s /bin/sh -c ". /etc/tpd-linux/session; exec waypipe --vsock -s 2:6000 --compress none --display wayland-0 server -- tail -f /dev/null" tpd \
+su -s /bin/sh -c ". /etc/tpd-linux/session; exec /nix/var/nix/profiles/default/bin/waypipe --vsock -s 2:6000 --compress none --display wayland-0 server -- tail -f /dev/null" tpd \
     </dev/null >/dev/console 2>&1 &
 waypipe=$!
 while [ ! -S /run/user/1000/wayland-0 ]; do

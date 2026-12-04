@@ -1,6 +1,8 @@
 //! Wayland protocol handlers: what Linux clients (toolkits, bars, launchers, notification
 //! daemons, terminals) expect a compositor to offer.
 
+use smithay::backend::allocator::Buffer;
+use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::desktop::{
     LayerSurface, PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window, WindowSurfaceType,
     find_popup_root_surface, layer_map_for_output,
@@ -14,9 +16,12 @@ use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
-use smithay::utils::Serial;
+use smithay::utils::{Serial, Transform};
 use smithay::wayland::buffer::BufferHandler;
-use smithay::wayland::compositor::{CompositorClientState, CompositorHandler, CompositorState, with_states};
+use smithay::wayland::compositor::{
+    CompositorClientState, CompositorHandler, CompositorState, send_surface_state, with_states,
+};
+use smithay::wayland::dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::wayland::foreign_toplevel_list::{ForeignToplevelListHandler, ForeignToplevelListState};
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::seat::WaylandFocus;
@@ -35,7 +40,7 @@ use smithay::wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurfac
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::{
-    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_foreign_toplevel_list,
+    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_dmabuf, delegate_foreign_toplevel_list,
     delegate_layer_shell, delegate_output, delegate_primary_selection, delegate_seat, delegate_shm,
     delegate_viewporter, delegate_xdg_decoration, delegate_xdg_shell,
 };
@@ -53,6 +58,12 @@ impl CompositorHandler for Tpd {
             .get_data::<ClientState>()
             .expect("every client is inserted with ClientState")
             .compositor
+    }
+
+    /// wl_compositor 6: clients take their buffer scale from the surface, not the output.
+    fn new_surface(&mut self, surface: &WlSurface) {
+        let scale = self.output.current_scale().integer_scale();
+        with_states(surface, |data| send_surface_state(surface, data, scale, Transform::Normal));
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -117,7 +128,24 @@ impl CompositorHandler for Tpd {
 }
 
 impl BufferHandler for Tpd {
-    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+    fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
+        self.dmabuf_mappings.remove(&buffer.id());
+    }
+}
+
+impl DmabufHandler for Tpd {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        if crate::dmabuf::supported(&dmabuf) {
+            let _ = notifier.successful::<Tpd>();
+        } else {
+            warn!("DMABUF {:?} refused", dmabuf.format());
+            notifier.failed();
+        }
+    }
 }
 
 impl ShmHandler for Tpd {
@@ -330,6 +358,7 @@ impl ForeignToplevelListHandler for Tpd {
 
 delegate_compositor!(Tpd);
 delegate_shm!(Tpd);
+delegate_dmabuf!(Tpd);
 delegate_xdg_shell!(Tpd);
 delegate_xdg_decoration!(Tpd);
 delegate_layer_shell!(Tpd);

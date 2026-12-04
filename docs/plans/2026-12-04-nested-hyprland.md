@@ -55,10 +55,13 @@ flowchart LR
 - **Nix**: multi-user Nix in Alpine (daemon started by init, `nixbld` users), a registry pin so
   apps, Hyprland and the GPU drivers share one nixpkgs revision and glibc. Hyprland and Omarchy's
   programs come from nixpkgs.
-- **Buffers**: Hyprland's nested backend allocates GPU buffers and most likely requires
-  `linux-dmabuf` from its parent compositor (unverified; stage 2 decides). Neither tpd nor the
-  macOS waypipe offers dmabuf. The path is libkrun's rutabaga cross-domain channel carrying the
-  exported memory above: the guest dmabuf is a host IOSurface, scanned out by tpd with no copy.
+- **Buffers**: Hyprland's nested backend (aquamarine's Wayland backend) requires
+  `zwp_linux_dmabuf_v1` version 4 with a main device and `wl_compositor` version 6 from its
+  parent, allocates its output buffers with GBM on that device, and hands them over as dma-bufs.
+  In development: tpd offers both (LINEAR ARGB/XRGB); waypipe in the VM (from Nix, so it loads
+  Venus) reads each dma-buf, and waypipe-darwin recreates it in shared memory that tpd maps. On
+  real hardware libkrun's rutabaga cross-domain channel carries the exported Metal memory to
+  tpd instead, with no copy.
 - **Input**: tpd forwards all keyboard and pointer input to the focused fullscreen surface and
   keeps only its own reserved bindings (logout, VT-style escape hatch). Hyprland owns every other
   keybind.
@@ -68,7 +71,7 @@ flowchart LR
 | # | Stage | Done when |
 |---|---|---|
 | 1 ✅ | Venus GPU + Nix in the VM | `vulkaninfo` shows the Venus device on the Apple GPU; `nix profile add nixpkgs#…` works as user tpd; idle CPU still 0 |
-| 2 | Probe: Hyprland nested through waypipe in the development setup, rendering on the GPU (Zink) and presenting through wl_shm | Hyprland starts and shows a terminal in tpd, or the exact missing protocol (dmabuf, others) is known |
+| 2 ✅ (probe) | Probe: Hyprland nested through waypipe in the development setup, rendering on the GPU (Zink) | Hyprland 0.57.2 runs nested in tpd, with Ghostty (OpenGL 4.6) inside it. Needed: linux-dmabuf v4 and wl_compositor v6 in tpd, waypipe-darwin's shared memory dma-bufs, GBM through Zink, and Metal resources attachable across Venus contexts |
 | 3 ✅ (guest) | GPU memory export: Venus device memory exported (Metal heaps on the host); the guest gets dma_buf external memory and DRM modifiers; Zink accepts Venus | Zink runs on Venus in the guest: OpenGL 4.6 / ES 3.2 (`eglinfo`), Ghostty on GL; GL textures export as dma-bufs. Host-side hand-over to tpd moves to stage 4 |
 | 4 | M6, real hardware: tpd on a dedicated Mac, the Linux VM on the same machine, cross-domain carrying the exported buffers to tpd | GPU-rendered Hyprland on the internal panel with no copy; built-in keyboard and trackpad; sleep and wake; no watchdog panic |
 | 5 | "tpd now" one-shot takeover | from a logged-in Mac, one command reaches the tpd greeter; a reboot restores macOS |
@@ -77,8 +80,8 @@ flowchart LR
 
 ## Risks
 
-- Hyprland's nested backend may need protocols beyond dmabuf (e.g. explicit sync); stage 2
-  lists them.
+- Hyprland 0.57 configures in Lua (`hyprland.lua`); Omarchy's hyprlang configs need porting or
+  an older Hyprland (stage 6).
 - Zero-copy hand-over (stage 4): Venus memory is exported as Metal heaps on the host; tpd has to
   scan out from them (or IOSurfaces made from them) through cross-domain. Until then each frame is
   read back into shared memory in the VM.

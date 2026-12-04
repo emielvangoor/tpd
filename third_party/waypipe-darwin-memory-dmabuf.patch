@@ -1,0 +1,462 @@
+waypipe-darwin: DMABUFs on the macOS display side, in shared memory. macOS has no DMABUFs, so
+waypipe ran with --no-gpu and Linux apps that need DMABUF buffers from their compositor (nested
+Hyprland) could not start. A display-side "Memory" device recreates each DMABUF the Linux side
+sends as a LINEAR ARGB/XRGB buffer in shared memory, laid out as the wire data, so received
+changes are applied to it like a shared memory file and the compositor maps it.
+
+diff --git a/src/main.rs b/src/main.rs
+index 0a24819..96dd44b 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -2454,7 +2454,13 @@ fn main() -> Result<ExitCode, String> {
+ 
+     let opts = Options {
+         debug: *debug,
+-        no_gpu: *no_gpu || cfg!(not(any(feature = "dmabuf", feature = "gbmfallback"))),
++        /* macOS takes DMABUFs on the display side in shared memory (memdmabuf.rs) */
++        no_gpu: *no_gpu
++            || cfg!(not(any(
++                feature = "dmabuf",
++                feature = "gbmfallback",
++                target_os = "macos"
++            ))),
+         compression,
+         video,
+         threads: *threads,
+diff --git a/src/mainloop.rs b/src/mainloop.rs
+index d48f97b..5bb5a71 100644
+--- a/src/mainloop.rs
++++ b/src/mainloop.rs
+@@ -5,6 +5,7 @@ pub mod damage;
+ pub mod dmabuf;
+ pub mod gbm;
+ pub mod kernel;
++pub mod memdmabuf;
+ pub mod mirror;
+ pub mod platform;
+ pub mod read;
+@@ -22,6 +23,7 @@ use crate::dmabuf::*;
+ #[cfg(feature = "gbmfallback")]
+ use crate::gbm::*;
+ use crate::kernel::*;
++use crate::memdmabuf::*;
+ use crate::mirror::*;
+ use crate::read::*;
+ #[cfg(any(not(feature = "video"), not(feature = "gbmfallback")))]
+@@ -108,6 +110,8 @@ pub enum DmabufDevice {
+     Vulkan((Arc<VulkanInstance>, Arc<VulkanDevice>)),
+     /** libgbm device */
+     Gbm(Rc<GBMDevice>),
++    /** No GPU (macOS display side): DMABUFs are recreated in shared memory */
++    Memory,
+ }
+ 
+ /** Most of the state used by the main loop (excluding in progress tasks and read/write buffers) */
+@@ -554,6 +558,7 @@ pub struct ShadowFdFile {
+ pub enum DmabufImpl {
+     Vulkan(Arc<VulkanDmabuf>),
+     Gbm(GBMDmabuf),
++    Memory(MemoryDmabuf),
+ }
+ 
+ /** A ShadowFd associated with a DMABUF */
+@@ -990,6 +995,10 @@ pub fn try_setup_dmabuf_instance_light(
+     opts: &Options,
+     device: Option<u64>,
+ ) -> Result<DmabufDevice, String> {
++    /* macOS has no DMABUFs: on the display side they live in shared memory */
++    if cfg!(target_os = "macos") {
++        return Ok(DmabufDevice::Memory);
++    }
+     if !opts.test_skip_vulkan {
+         if let Some(instance) = setup_vulkan_instance(
+             opts.debug,
+@@ -1014,6 +1023,10 @@ pub fn try_setup_dmabuf_instance_full(
+     opts: &Options,
+     device: Option<u64>,
+ ) -> Result<DmabufDevice, String> {
++    /* macOS has no DMABUFs: on the display side they live in shared memory */
++    if cfg!(target_os = "macos") {
++        return Ok(DmabufDevice::Memory);
++    }
+     if !opts.test_skip_vulkan {
+         if let Some(instance) = setup_vulkan_instance(
+             opts.debug,
+@@ -1058,6 +1071,7 @@ pub fn dmabuf_dev_supports_format(dmabuf_dev: &DmabufDevice, format: u32, modifi
+ 
+         DmabufDevice::Vulkan((_, vulk)) => vulk.supports_format(format, modifier),
+         DmabufDevice::Gbm(gbm) => gbm_supported_modifiers(gbm, format).contains(&modifier),
++        DmabufDevice::Memory => memory_supported_modifiers(format).contains(&modifier),
+     }
+ }
+ pub fn dmabuf_dev_modifier_list(dmabuf_dev: &DmabufDevice, format: u32) -> &[u64] {
+@@ -1068,6 +1082,7 @@ pub fn dmabuf_dev_modifier_list(dmabuf_dev: &DmabufDevice, format: u32) -> &[u64
+ 
+         DmabufDevice::Vulkan((_, vulk)) => vulk.get_supported_modifiers(format),
+         DmabufDevice::Gbm(gbm) => gbm_supported_modifiers(gbm, format),
++        DmabufDevice::Memory => memory_supported_modifiers(format),
+     }
+ }
+ pub fn dmabuf_dev_get_id(dmabuf_dev: &DmabufDevice) -> u64 {
+@@ -1077,6 +1092,7 @@ pub fn dmabuf_dev_get_id(dmabuf_dev: &DmabufDevice) -> u64 {
+         }
+         DmabufDevice::Vulkan((_, vulk)) => vulk.get_device(),
+         DmabufDevice::Gbm(gbm) => gbm_get_device_id(gbm),
++        DmabufDevice::Memory => MEMORY_DEVICE_ID,
+     }
+ }
+ /** When using GBM for DMABUFs, changes are accumulated in the mirror and synchronously
+@@ -1232,6 +1248,9 @@ pub fn translate_dmabuf_fd(
+             DmabufImpl::Gbm(gbm_import_dmabuf(gbm, planes, width, height, drm_format)?),
+             None,
+         ),
++        DmabufDevice::Memory => {
++            return Err(tag!("Shared memory DMABUFs are only created on the display side"));
++        }
+     };
+ 
+     let sfd = Rc::new(RefCell::new(ShadowFd {
+@@ -1510,6 +1529,21 @@ fn process_sfd_msg(
+                             tasksys.tasks.lock().unwrap().decompress.push_back(t);
+                             tasksys.task_notify.notify_one();
+                         }
++                        DmabufImpl::Memory(ref buf) => {
++                            data.pending_apply_tasks += 1;
++                            let t = DecompTask {
++                                sequence: None,
++                                msg_view,
++                                file_size: buf.nominal_size(data.view_row_stride),
++                                compression: glob.opts.compression,
++                                target: DecompTarget::File(DecompTaskFile {
++                                    skip_mirror: false,
++                                    target: buf.core.clone(),
++                                }),
++                            };
++                            tasksys.tasks.lock().unwrap().decompress.push_back(t);
++                            tasksys.task_notify.notify_one();
++                        }
+                     }
+ 
+                     Ok(())
+@@ -1582,6 +1616,21 @@ fn process_sfd_msg(
+                             /* The mirror will be copied onto the DMABUF synchronously
+                              * when the next Wayland message requires it */
+                         }
++                        DmabufImpl::Memory(ref buf) => {
++                            data.pending_apply_tasks += 1;
++                            let t = DecompTask {
++                                sequence: None,
++                                msg_view,
++                                compression: glob.opts.compression,
++                                file_size: buf.nominal_size(data.view_row_stride),
++                                target: DecompTarget::File(DecompTaskFile {
++                                    skip_mirror: false,
++                                    target: buf.core.clone(),
++                                }),
++                            };
++                            tasksys.tasks.lock().unwrap().decompress.push_back(t);
++                            tasksys.task_notify.notify_one();
++                        }
+                     }
+ 
+                     Ok(())
+@@ -1658,13 +1707,29 @@ fn process_sfd_msg(
+                     let nom_size = buf.nominal_size(view_row_stride);
+                     (DmabufImpl::Gbm(buf), nom_size, add_planes)
+                 }
++                DmabufDevice::Memory => {
++                    let (buf, add_planes) = memory_create_dmabuf(
++                        width,
++                        height,
++                        drm_format,
++                        memory_supported_modifiers(drm_format),
++                        view_row_stride,
++                    )?;
++                    let nom_size = buf.nominal_size(view_row_stride);
++                    (DmabufImpl::Memory(buf), nom_size, add_planes)
++                }
+             };
+ 
+             /* Eagerly create a mirror copy of the dmabuf contents; this is currently needed
+              * to properly handle non-texel-block-aligned diff messages, as those cannot be directly
+-             * written to the dmabuf and must update the mirror first. */
++             * written to the dmabuf and must update the mirror first. A shared memory DMABUF
++             * is updated like a shared memory file, with the file's own mirror. */
+             // TODO: for protocol version 2, this can be dropped
+-            let mirror = Some(Arc::new(Mirror::new(nom_size, false)?));
++            let mirror = if matches!(buf, DmabufImpl::Memory(_)) {
++                None
++            } else {
++                Some(Arc::new(Mirror::new(nom_size, false)?))
++            };
+             let drm_modifier = add_planes[0].modifier;
+ 
+             let sfd = Rc::new(RefCell::new(ShadowFd {
+@@ -2344,6 +2409,7 @@ fn collect_updates(
+             let nominal_size = match data.buf {
+                 DmabufImpl::Vulkan(ref vulk_buf) => vulk_buf.nominal_size(data.view_row_stride),
+                 DmabufImpl::Gbm(ref gbm_buf) => gbm_buf.nominal_size(data.view_row_stride),
++                DmabufImpl::Memory(ref mem_buf) => mem_buf.nominal_size(data.view_row_stride),
+             };
+ 
+             if sfd.only_here {
+@@ -2355,6 +2421,9 @@ fn collect_updates(
+                     DmabufImpl::Gbm(ref gbm_buf) => {
+                         (gbm_buf.width, gbm_buf.height, gbm_buf.get_bpp())
+                     }
++                    DmabufImpl::Memory(ref mem_buf) => {
++                        (mem_buf.width, mem_buf.height, mem_buf.get_bpp())
++                    }
+                 };
+                 let slice_data = dmabuf_slice_make_ideal(data.drm_format, width, height, bpp);
+                 let msg = cat3x4(
+@@ -2393,14 +2462,20 @@ fn collect_updates(
+             let (implicit_sync_file, must_poll) = dmabuf_setup_implicit_sync(data)?;
+             data.using_implicit_sync = false;
+ 
+-            let copied = if let DmabufImpl::Gbm(ref mut gbm_buf) = data.buf {
+-                /* Copy out entire contents of buffer immediately and synchronously, do avoid
+-                 * running into possible threading issues with libgbm. */
+-                let mut v = vec![0; nominal_size];
+-                gbm_buf.copy_from_dmabuf(data.view_row_stride, &mut v)?;
+-                v
+-            } else {
+-                Vec::new()
++            let copied = match data.buf {
++                DmabufImpl::Gbm(ref mut gbm_buf) => {
++                    /* Copy out entire contents of buffer immediately and synchronously, do avoid
++                     * running into possible threading issues with libgbm. */
++                    let mut v = vec![0; nominal_size];
++                    gbm_buf.copy_from_dmabuf(data.view_row_stride, &mut v)?;
++                    v
++                }
++                DmabufImpl::Memory(ref mem_buf) => {
++                    let mut v = vec![0; nominal_size];
++                    mem_buf.copy_from_dmabuf(data.view_row_stride, &mut v);
++                    v
++                }
++                DmabufImpl::Vulkan(_) => Vec::new(),
+             };
+ 
+             if data.first_damage || !copied.is_empty() {
+@@ -2447,17 +2522,19 @@ fn collect_updates(
+                                 },
+                             })
+                         }
+-                        DmabufImpl::Gbm(_) => WorkTask::FillDmabuf2(FillDmabufTask2 {
+-                            rid: sfd.remote_id,
+-                            compression,
+-                            region_start: start,
+-                            region_end: end,
+-                            mirror: data.mirror.clone(),
+-                            wait_until: 0,
+-                            read_buf: ReadDmabufResult::Shm(Vec::from(
+-                                &copied[start as usize..end as usize],
+-                            )),
+-                        }),
++                        DmabufImpl::Gbm(_) | DmabufImpl::Memory(_) => {
++                            WorkTask::FillDmabuf2(FillDmabufTask2 {
++                                rid: sfd.remote_id,
++                                compression,
++                                region_start: start,
++                                region_end: end,
++                                mirror: data.mirror.clone(),
++                                wait_until: 0,
++                                read_buf: ReadDmabufResult::Shm(Vec::from(
++                                    &copied[start as usize..end as usize],
++                                )),
++                            })
++                        }
+                     };
+ 
+                     way_msg_output.expected_recvd_msgs += 1;
+@@ -2524,6 +2601,9 @@ fn collect_updates(
+                             })
+                         }
+                         DmabufImpl::Gbm(_) => todo!(),
++                        DmabufImpl::Memory(_) => {
++                            unreachable!("read out whole above, sent as a fill")
++                        }
+                     };
+                     way_msg_output.expected_recvd_msgs += 1;
+ 
+diff --git a/src/memdmabuf.rs b/src/memdmabuf.rs
+new file mode 100644
+index 0000000..dfba8e6
+--- /dev/null
++++ b/src/memdmabuf.rs
+@@ -0,0 +1,111 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/*! DMABUFs on a display side without a GPU (macOS): each buffer the remote side sends is
++ * recreated as a LINEAR single-plane buffer in shared memory, laid out as the wire data (rows
++ * of `width * bpp` bytes), so received changes are applied to it directly and the compositor
++ * maps the same memory. */
++use crate::kernel::{copy_from_mapping, ExternalMapping};
++use crate::mirror::Mirror;
++use crate::tag;
++use crate::util::*;
++use crate::ShadowFdFileCore;
++use nix::libc;
++use std::os::fd::OwnedFd;
++use std::sync::Arc;
++
++/** The only modifier: the compositor maps the memory. */
++const DRM_FORMAT_MOD_LINEAR: u64 = 0;
++/** Largest width or height accepted, as for GBM. */
++const MAX_DIMENSION: u32 = 16384;
++
++/** Formats a shared memory DMABUF can hold: 32-bit RGB, which compositors without a GPU take. */
++fn memory_format_bpp(format: u32) -> Option<u32> {
++    if format == fourcc('A', 'R', '2', '4') || format == fourcc('X', 'R', '2', '4') {
++        Some(4)
++    } else {
++        None
++    }
++}
++
++/** The display side's device: it has no dev_t, the remote side announces its own. */
++pub const MEMORY_DEVICE_ID: u64 = 0;
++
++pub fn memory_supported_modifiers(format: u32) -> &'static [u64] {
++    if memory_format_bpp(format).is_some() {
++        &[DRM_FORMAT_MOD_LINEAR]
++    } else {
++        &[]
++    }
++}
++
++/** A DMABUF in shared memory. */
++pub struct MemoryDmabuf {
++    pub width: u32,
++    pub height: u32,
++    bpp: u32,
++    /** The memory, mapped; received data is applied to it as to a shared memory file. */
++    pub core: Arc<ShadowFdFileCore>,
++}
++
++impl MemoryDmabuf {
++    pub fn nominal_size(&self, view_row_stride: Option<u32>) -> usize {
++        (self.height * view_row_stride.unwrap_or(self.width * self.bpp)) as usize
++    }
++    pub fn get_bpp(&self) -> u32 {
++        self.bpp
++    }
++    /** Read the whole buffer (the display side sends compositor-written buffers back). */
++    pub fn copy_from_dmabuf(&self, view_row_stride: Option<u32>, dest: &mut [u8]) {
++        debug_assert_eq!(dest.len(), self.nominal_size(view_row_stride));
++        copy_from_mapping(dest, &self.core.mapping, 0);
++    }
++}
++
++/** Create a shared memory DMABUF, and the plane to hand to the compositor. */
++pub fn memory_create_dmabuf(
++    width: u32,
++    height: u32,
++    format: u32,
++    modifiers: &[u64],
++    view_row_stride: Option<u32>,
++) -> Result<(MemoryDmabuf, Vec<AddDmabufPlane>), String> {
++    let bpp = memory_format_bpp(format)
++        .ok_or_else(|| tag!("Shared memory DMABUFs cannot hold format {:#x}", format))?;
++    if !modifiers.contains(&DRM_FORMAT_MOD_LINEAR) {
++        return Err(tag!("Shared memory DMABUFs are LINEAR, not one of {:?}", modifiers));
++    }
++    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
++        return Err(tag!("DMABUF size {}x{} out of range", width, height));
++    }
++    let stride = width * bpp;
++    if view_row_stride.is_some_and(|s| s != stride) {
++        return Err(tag!(
++            "DMABUF rows arrive {:?} bytes apart, not {}",
++            view_row_stride,
++            stride
++        ));
++    }
++    let size = (stride * height) as usize;
++    let fd: OwnedFd = create_anon_file()?;
++    nix::unistd::ftruncate(&fd, size as libc::off_t)
++        .map_err(|x| tag!("Failed to size DMABUF memory: {:?}", x))?;
++    let core = Arc::new(ShadowFdFileCore {
++        mem_mirror: Mirror::new(size, true)?,
++        mapping: ExternalMapping::new(&fd, size, false)?,
++    });
++    let plane = AddDmabufPlane {
++        fd,
++        plane_idx: 0,
++        offset: 0,
++        stride,
++        modifier: DRM_FORMAT_MOD_LINEAR,
++    };
++    Ok((
++        MemoryDmabuf {
++            width,
++            height,
++            bpp,
++            core,
++        },
++        vec![plane],
++    ))
++}
+diff --git a/src/tracking.rs b/src/tracking.rs
+index 269ede6..eb4589d 100644
+--- a/src/tracking.rs
++++ b/src/tracking.rs
+@@ -813,6 +813,7 @@ fn get_damage_for_dmabuf(
+     let (nom_len, width) = match sfdd.buf {
+         DmabufImpl::Vulkan(ref buf) => (buf.nominal_size(sfdd.view_row_stride), buf.width),
+         DmabufImpl::Gbm(ref buf) => (buf.nominal_size(sfdd.view_row_stride), buf.width),
++        DmabufImpl::Memory(ref buf) => (buf.nominal_size(sfdd.view_row_stride), buf.width),
+     };
+ 
+     assert!(
+@@ -2125,6 +2126,10 @@ pub fn process_way_msg(
+                                     buf.width.try_into().unwrap(),
+                                     buf.height.try_into().unwrap(),
+                                 ),
++                                DmabufImpl::Memory(ref buf) => (
++                                    buf.width.try_into().unwrap(),
++                                    buf.height.try_into().unwrap(),
++                                ),
+                             }
+                         } else {
+                             return Err(tag!("Expected buffer shadowfd to be of file type"));
+@@ -2481,6 +2486,12 @@ pub fn process_way_msg(
+                         return Ok(ProcMsg::Done);
+                     }
+                 }
++                DmabufDevice::Memory => {
++                    if memory_supported_modifiers(format).is_empty() {
++                        /* Format not supported */
++                        return Ok(ProcMsg::Done);
++                    }
++                }
+             }
+             check_space!(msg.len(), 0, remaining_space);
+             copy_msg(msg, dst);
+@@ -4232,7 +4243,7 @@ pub fn process_way_msg(
+                  * DMABUF support is not actually available. */
+                 match glob.dmabuf_device {
+                     DmabufDevice::Unavailable => (), /* case handled later */
+-                    DmabufDevice::Vulkan(_) | DmabufDevice::Gbm(_) => (),
++                    DmabufDevice::Vulkan(_) | DmabufDevice::Gbm(_) | DmabufDevice::Memory => (),
+                     DmabufDevice::VulkanSetup(_) => (),
+                     DmabufDevice::Unknown => {
+                         if !glob.on_display_side {
+@@ -4268,7 +4279,7 @@ pub fn process_way_msg(
+                         };
+                         reg.syncobj_manager_replay.push((name, version));
+                     }
+-                    DmabufDevice::Gbm(_) | DmabufDevice::Unavailable => {
++                    DmabufDevice::Gbm(_) | DmabufDevice::Memory | DmabufDevice::Unavailable => {
+                         /* drop, not supported */
+                         debug!(
+                             "No timeline semaphore handling device available: Dropping interface: {}",
+@@ -4333,7 +4344,7 @@ pub fn process_way_msg(
+                         }
+                     }
+                     DmabufDevice::Unavailable => unreachable!(),
+-                    DmabufDevice::Gbm(_) => false,
++                    DmabufDevice::Gbm(_) | DmabufDevice::Memory => false,
+                     DmabufDevice::Vulkan((_, vulk)) => vulk.supports_timeline_import_export(),
+                 };
+                 if !timelines_supported && !reg.syncobj_manager_replay.is_empty() {

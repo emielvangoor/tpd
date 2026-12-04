@@ -5,16 +5,23 @@
 Unmodified crates.io release except `src/utils/sealed_file.rs`: on non-Linux platforms
 `SealedFile::with_data` wrote the keymap into a POSIX shared memory object with `write(2)`, which
 macOS rejects (ENXIO, "Device not configured"), so no client received a keymap. The patch sizes the
-object with `set_len` and copies through `mmap`. To be proposed upstream; drop the vendored copy
-once a release contains it.
+object with `set_len` and copies through `mmap`. It also cuts the object's name to macOS's 31-byte
+limit (PSHMNAMLEN): the DMABUF format table's name is longer, and tpd failed to start with
+ENAMETOOLONG. To be proposed upstream; drop the vendored copy once a release contains it.
 
 ## waypipe-darwin (patch only)
 
 `scripts/build-waypipe.sh` builds [waypipe-darwin](https://github.com/J-x-Z/waypipe-darwin) at a
-pinned commit with `waypipe-darwin-shm-readonly.patch`: waypipe maps read-once files (keymaps, ICC
-profiles) `MAP_PRIVATE`, which macOS rejects for POSIX shared memory (EINVAL). tpd sends its
-keymap in POSIX shm, so every Linux app's connection failed. On macOS the patch maps them
-`MAP_SHARED` with `PROT_READ`, which is equally read-only.
+pinned commit with two patches:
+
+- `waypipe-darwin-shm-readonly.patch`: waypipe maps read-once files (keymaps, ICC profiles)
+  `MAP_PRIVATE`, which macOS rejects for POSIX shared memory (EINVAL). tpd sends its keymap in
+  POSIX shm, so every Linux app's connection failed. On macOS the patch maps them `MAP_SHARED`
+  with `PROT_READ`, which is equally read-only.
+- `waypipe-darwin-memory-dmabuf.patch`: macOS has no dma-bufs, so waypipe ran without GPU
+  buffers and nested Hyprland, which requires them, could not start. A display-side "Memory"
+  device recreates each dma-buf the Linux side sends as a LINEAR ARGB/XRGB buffer in shared
+  memory, laid out as the wire data, so changes land in it directly; tpd maps it.
 
 ## libkrun (patch only)
 
@@ -44,9 +51,11 @@ virglrenderer 1.3.0 with the patches in `virglrenderer-patches.txt`, applied in 
 - [OmacVM](https://github.com/gillesgoetsch/OmacVM)'s runtime patches (`omacvm/`, MIT): Venus on
   macOS with KosmicKrisp, dma-buf emulated by Metal heap export, the render server as a thread,
   eventfd emulated for its fence threads.
-- tpd's own (`virglrenderer/`): `venus-image-mtlheap.patch`. An emulated dma-buf image asked for
-  `MTLTEXTURE` handles, which KosmicKrisp refuses for images, so no guest image could be
-  exportable; it now asks for `MTLHEAP`, as its memory is exported.
+- tpd's own (`virglrenderer/`): `venus-dma-buf-emulation.patch`. An emulated dma-buf image asked
+  for `MTLTEXTURE` handles, which KosmicKrisp refuses for images, so no guest image could be
+  exportable; it now asks for `MTLHEAP`, as its memory is exported. The emulated LINEAR modifier
+  had fixed features without transfer, so waypipe could not import the guest's dma-bufs; it now
+  has the driver's linear tiling features.
 
 libepoxy 1.5.10 is built with EGL (`libepoxy-macos-egl.patch`: libepoxy compiles its EGL code on
 Apple only for X11); virglrenderer's build needs the EGL entry points, which Venus never calls.
