@@ -90,5 +90,5 @@ plus:
   through kopper first, which presents through Vulkan WSI (`wl_shm` with `MESA_VK_WSI_DEBUG=sw`).
 - `mesa-zink-linear-modifier-usage.patch`: Zink's LINEAR modifier fallback asked for
   `INPUT_ATTACHMENT`, which Zink itself leaves out of linear shared images and KosmicKrisp cannot
-  give a linear image, so every exportable image was refused and
-  `EGL_MESA_image_dma_buf_export` returned fd -1.
+  give a linear image, so every such image was refused: `EGL_MESA_image_dma_buf_export` returned
+  fd -1, and importing a dma-buf as a render target failed (nested Hyprland could not render).
