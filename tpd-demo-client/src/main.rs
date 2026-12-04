@@ -1,5 +1,6 @@
 //! A minimal Wayland client for bringing up tpd: one xdg toplevel filled with an animated gradient
-//! from wl_shm buffers, redrawn on every frame callback. Prints its frame rate to stderr.
+//! from wl_shm buffers, redrawn on every frame callback. Prints its frame rate and every keyboard
+//! and pointer event to stderr; each key press shifts the hue by 60 degrees.
 //!
 //! Usage: tpd-demo-client [hue 0-360]
 
@@ -11,11 +12,14 @@ use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
+use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::WlRegistry;
+use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -267,6 +271,74 @@ impl Dispatch<WlBuffer, usize> for Demo {
     }
 }
 
+impl Dispatch<WlSeat, ()> for Demo {
+    fn event(_: &mut Self, seat: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
+        {
+            eprintln!("tpd-demo-client: seat capabilities {capabilities:?}");
+            if capabilities.contains(wl_seat::Capability::Keyboard) {
+                seat.get_keyboard(qh, ());
+            }
+            if capabilities.contains(wl_seat::Capability::Pointer) {
+                seat.get_pointer(qh, ());
+            }
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Demo {
+    fn event(
+        demo: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Keymap { format, size, .. } => {
+                eprintln!("tpd-demo-client: keymap {format:?}, {size} bytes")
+            }
+            wl_keyboard::Event::Enter { .. } => eprintln!("tpd-demo-client: keyboard enter"),
+            wl_keyboard::Event::Leave { .. } => eprintln!("tpd-demo-client: keyboard leave"),
+            wl_keyboard::Event::Key { key, state, .. } => {
+                let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
+                eprintln!(
+                    "tpd-demo-client: key {key} {}",
+                    if pressed { "pressed" } else { "released" }
+                );
+                if pressed {
+                    demo.hue += 60.0;
+                }
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } if mods_depressed != 0 => {
+                eprintln!("tpd-demo-client: modifiers {mods_depressed:#x}")
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Demo {
+    fn event(_: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_pointer::Event::Enter {
+                surface_x, surface_y, ..
+            } => {
+                eprintln!("tpd-demo-client: pointer enter {surface_x:.0},{surface_y:.0}")
+            }
+            wl_pointer::Event::Leave { .. } => eprintln!("tpd-demo-client: pointer leave"),
+            wl_pointer::Event::Button { button, state, .. } => {
+                eprintln!("tpd-demo-client: button {button:#x} {state:?}")
+            }
+            wl_pointer::Event::Axis { axis, value, .. } => eprintln!("tpd-demo-client: axis {axis:?} {value}"),
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(Demo: ignore WlCompositor);
 delegate_noop!(Demo: ignore WlShm);
 delegate_noop!(Demo: ignore WlShmPool);
@@ -285,6 +357,7 @@ fn main() -> Result<()> {
     let compositor: WlCompositor = globals.bind(&qh, 1..=4, ()).context("wl_compositor")?;
     let shm: WlShm = globals.bind(&qh, 1..=1, ()).context("wl_shm")?;
     let base: XdgWmBase = globals.bind(&qh, 1..=3, ()).context("xdg_wm_base")?;
+    let _seat: WlSeat = globals.bind(&qh, 1..=7, ()).context("wl_seat")?;
 
     let surface = compositor.create_surface(&qh, ());
     let xdg_surface = base.get_xdg_surface(&surface, &qh, ());

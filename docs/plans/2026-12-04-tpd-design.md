@@ -14,6 +14,13 @@ bar, loginwindow or WindowServer pixel is ever drawn) and runs Linux application
   the ChromeOS/Crostini model.
 - **Hyprland is not a goal.** tpd provides the tiling experience itself; porting Hyprland is a
   possible extra, not on the plan.
+- **Reuse Linux programs wherever possible.** The shell (bar, launcher, notifications,
+  terminal) is existing Linux Wayland software (waybar, fuzzel, mako, foot, …), unchanged in the
+  Linux VM or recompiled for macOS, not tpd-specific clients. tpd's job is to speak the protocols
+  those programs expect (layer-shell, xdg-output, foreign-toplevel, ext-workspace, data-device,
+  …) and to behave like a Linux compositor towards clients: evdev keycodes, xkeyboard-config
+  keymaps, `BTN_*` buttons. Where macOS has no Linux equivalent underneath (libinput, DRM), tpd
+  translates the native source into the same semantics.
 - **macOS apps are a bonus**, not a requirement.
 
 ## Decisions
@@ -65,7 +72,7 @@ identical everywhere.
 | Backend | Output | Input | Used in |
 |---|---|---|---|
 | `nested` | window on the host macOS desktop | window events | host, fast iteration |
-| `iomfb` | IOMobileFramebuffer page flips (`IOMobileFramebufferOpen` on the `IOMobileFramebuffer` service, then `SwapBegin`/`SwapSetLayer`/`SwapEnd` via the `dlopen`ed framework), vsync notifications | IOHIDManager (seized) + MultitouchSupport, xkbcommon | real hardware and the VM guest (`AppleParavirtDisplay` is an IOMFB subclass; proven by P1) |
+| `iomfb` | IOMobileFramebuffer page flips (`IOMobileFramebufferOpen` on the `IOMobileFramebuffer` service, then `SwapBegin`/`SwapSetLayer`/`SwapEnd` via the `dlopen`ed framework), vsync notifications | IOHIDManager (shared open, Input Monitoring TCC grant, tpd as its own launchd job; P4) + MultitouchSupport on hardware, xkbcommon with bundled xkeyboard-config | real hardware and the VM guest (`AppleParavirtDisplay` is an IOMFB subclass; proven by P1) |
 
 P1 settled the guest display path: `iomfb` works in the VM, so there is no `stream` backend and
 no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
@@ -166,7 +173,7 @@ over the network. Prior art to read: Tart `Sources/tart/VM.swift` and `Platform/
 | M0 ✅ | `tpdvm` boots a golden guest: SIP off, SSH, vsock exec, clone reset | harness |
 | P | Probes in the guest (below) | the takeover premises |
 | M1 ✅ | tpd shows Wayland windows: minimal compositor on the `iomfb` backend in the guest, a Wayland client on screen (`docs/milestones/m1.md`) | Wayland core + output |
-| M2 | Input: keyboard and trackpad into tpd and its clients | input path (P4) |
+| M2 ✅ | Input: keyboard and pointer into tpd and its clients (`docs/milestones/m2.md`) | input path (P4) |
 | M3 | Usable session: tiling, workspaces, keybinds, own bar and launcher | the desktop |
 | M4 | Linux VM lane: headless libkrun VM at login, Firefox from the VM as a tpd window via waypipe. During development libkrun runs on the host (macOS guests have no nested virtualization) and waypipe reaches the guest's tpd over the network | Linux apps |
 | M5 | Boot straight into tpd: LaunchDaemon, WindowServer/loginwindow removed, greeter login into `user/<uid>` | takeover from boot (P3, P5) |
@@ -182,7 +189,7 @@ Each probe is a small root LaunchDaemon in a fresh clone, so its result decides 
 | P1 ✅ | open the IOMobileFramebuffer service, swap a BGRA IOSurface onto layer 0 (`probe-iomfb`) | `iomfb` in the guest: works with and without WindowServer, no entitlement, no root needed |
 | P2 ✅ | Metal render into IOSurface-backed textures from a launchd job, presented via IOMFB (`probe-metal`) | renderer in tpd: works as a daemon and as a user, with and without WindowServer; swaps need vsync pacing |
 | P3 ✅ (guest) | boot without WindowServer 10+ minutes, both a non-sticky boot-time `bootout` and the sticky `launchctl disable`; re-enable and reboot | sticky disable: WindowServer never starts, no panic in 10 min, Aqua returns cleanly; non-sticky: stable, but WindowServer starts briefly first. No watchdog panic in the guest; the guest busy-loops without `com.apple.iohideventsystem` (P4). Results: `docs/probes/p3-no-windowserver.md` |
-| P4 | IOHIDManager seize of the guest keyboard/trackpad with a pre-seeded ListenEvent grant; whether tpd must host `com.apple.iohideventsystem` | guest input path |
+| P4 ✅ | input without WindowServer (`docs/probes/p4-input.md`) | IOHIDManager from tpd's own launchd job with a seeded ListenEvent grant; USB keyboard/pointer in the VM (the Mac keyboard/trackpad bridge needs WindowServer's `com.apple.iohideventsystem`) |
 | P5 | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock | session bootstrap |
 | P6 | on real hardware (a macOS guest cannot nest a VM): start a libkrun Linux VM from a process with WindowServer gone and forward one Wayland client over waypipe | Linux VM lane works without WindowServer |
 

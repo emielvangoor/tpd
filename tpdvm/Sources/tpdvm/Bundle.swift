@@ -41,6 +41,7 @@ struct VMBundle {
     var auxiliaryStorage: URL { url.appendingPathComponent("aux.img") }
     var disk: URL { url.appendingPathComponent("disk.img") }
     var controlSocket: URL { url.appendingPathComponent("control.sock") }
+    var inputSocket: URL { url.appendingPathComponent("input.sock") }
     var lockFile: URL { url.appendingPathComponent(".lock") }
 
     /// The files that make up a VM; a clone copies exactly this set.

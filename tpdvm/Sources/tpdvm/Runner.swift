@@ -5,7 +5,7 @@ import Virtualization
 
 /// Boots one VM and keeps it running until the guest stops, the window closes or tpdvm gets
 /// SIGINT/SIGTERM. While running it serves `control.sock`: each connection is bridged to
-/// tpd-guestd on the guest's vsock port.
+/// tpd-guestd on the guest's vsock port. A windowed VM also serves `input.sock` (see Input.swift).
 final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
     private let bundle: VMBundle
     private let recovery: Bool
@@ -13,6 +13,7 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
     private let onExit: (Int32) -> Void
     private var machine: VZVirtualMachine!
     private var window: NSWindow?
+    private var view: VZVirtualMachineView?
     private var signalSources: [DispatchSourceSignal] = []
     private var stopRequested = false
 
@@ -34,6 +35,7 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
         if !headless { openWindow() }
         installSignalHandlers()
         try serveControlSocket()
+        if !headless { try serveInputSocket() }
 
         let options = VZMacOSVirtualMachineStartOptions()
         options.startUpFromMacOSRecovery = recovery
@@ -66,6 +68,7 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate()
         self.window = window
+        self.view = view
     }
 
     private func installSignalHandlers() {
@@ -106,8 +109,44 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
 
     private func finish(_ status: Int32) {
         unlink(bundle.controlSocket.path)
+        unlink(bundle.inputSocket.path)
         onExit(status)
         exit(status)
+    }
+
+    private func serveInputSocket() throws {
+        let listener = try UnixSocket.listen(bundle.inputSocket.path)
+        Thread.detachNewThread { [self] in
+            while true {
+                let client = accept(listener, nil, nil)
+                if client < 0 {
+                    if errno == EINTR || errno == ECONNABORTED { continue }
+                    fputs("tpdvm: input socket accept: \(String(cString: strerror(errno)))\n", stderr)
+                    return
+                }
+                Thread.detachNewThread { [self] in serveInput(client) }
+            }
+        }
+    }
+
+    /// One command per line; each reply is written after the event reached the view.
+    private func serveInput(_ client: Int32) {
+        let input = FileHandle(fileDescriptor: client, closeOnDealloc: true)
+        var pending = Data()
+        while true {
+            let chunk = input.availableData
+            if chunk.isEmpty { return }
+            pending.append(chunk)
+            while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
+                let line = String(decoding: pending[pending.startIndex ..< newline], as: UTF8.self)
+                pending.removeSubrange(pending.startIndex ... newline)
+                let reply = DispatchQueue.main.sync { [self] in
+                    guard let view else { return "error VM has no window" }
+                    return InputCommand.perform(line, on: view)
+                }
+                input.write(Data((reply + "\n").utf8))
+            }
+        }
     }
 
     private func serveControlSocket() throws {

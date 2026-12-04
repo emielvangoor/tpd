@@ -7,7 +7,7 @@ struct TPDVM: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "tpdvm",
         abstract: "macOS guest VMs for tpd development (~/.tpd/vms).",
-        subcommands: [IPSW.self, Create.self, Run.self, Exec.self, Clone.self, Remove.self, List.self]
+        subcommands: [IPSW.self, Create.self, Run.self, Exec.self, Input.self, Clone.self, Remove.self, List.self]
     )
 }
 
@@ -79,6 +79,63 @@ struct Exec: ParsableCommand {
         defer { close(fd) }
         let status = try ExecClient.run(ExecRequest(argv: command), over: FrameChannel(fd: fd), stdout: STDOUT_FILENO, stderr: STDERR_FILENO)
         if status != 0 { throw ExitCode(status) }
+    }
+}
+
+struct Input: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Send keyboard and mouse input to a running windowed VM.",
+        discussion: """
+        Actions run in order: `type <text>`, `key <combo>` (e.g. super+shift+return), `move <x> <y>`,
+        `click <x> <y>` (guest display pixels), `sleep <ms>`.
+        Example: tpdvm input golden-1a2b click 400 300 type hello key super+return
+        """
+    )
+
+    @Argument var name: String
+    @Argument(parsing: .captureForPassthrough) var actions: [String]
+
+    func run() throws {
+        let bundle = try VMBundle(name: name)
+        try bundle.requireExisting()
+        guard bundle.isRunning else { throw HarnessError("VM '\(name)' is not running") }
+        let fd = try UnixSocket.connect(bundle.inputSocket.path)
+        let socket = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var replies = Data()
+        func send(_ lines: [String]) throws {
+            for line in lines {
+                socket.write(Data((line + "\n").utf8))
+                while !replies.contains(UInt8(ascii: "\n")) {
+                    let chunk = socket.availableData
+                    guard !chunk.isEmpty else { throw HarnessError("input socket closed") }
+                    replies.append(chunk)
+                }
+                let newline = replies.firstIndex(of: UInt8(ascii: "\n"))!
+                let reply = String(decoding: replies[replies.startIndex ..< newline], as: UTF8.self)
+                replies.removeSubrange(replies.startIndex ... newline)
+                guard reply == "ok" else { throw HarnessError("\(line): \(reply)") }
+                usleep(15_000) // let the guest see distinct events
+            }
+        }
+        var rest = actions[...]
+        func next(_ what: String) throws -> String {
+            guard let value = rest.popFirst() else { throw ValidationError("missing \(what)") }
+            return value
+        }
+        while let action = rest.popFirst() {
+            switch action {
+            case "type": try send(InputScript.type(next("text")))
+            case "key": try send(InputScript.combo(next("key combo")))
+            case "move", "click":
+                let x = try next("x"), y = try next("y")
+                try send(["mouse move \(x) \(y)"] + (action == "click" ? ["mouse down \(x) \(y)", "mouse up \(x) \(y)"] : []))
+            case "sleep":
+                guard let ms = UInt32(try next("milliseconds")) else { throw ValidationError("sleep needs milliseconds") }
+                usleep(ms * 1000)
+            default:
+                throw ValidationError("unknown action '\(action)'")
+            }
+        }
     }
 }
 

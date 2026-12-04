@@ -4,3 +4,8 @@ members = ["tpd", "tpd-demo-client"]
 
 [profile.release]
 debug = 1
+
+# Smithay 0.7.0 with a macOS fix: keymap files in POSIX shm are filled through mmap (write(2) on shm
+# fails with ENXIO on macOS). See third_party/README.md.
+[patch.crates-io]
+smithay = { path = "third_party/smithay" }

@@ -168,6 +168,11 @@ impl Renderer {
         Ok(texture)
     }
 
+    /// A new texture from tightly packed premultiplied BGRA pixels (compositor-drawn sprites).
+    pub fn upload_rgba(&self, pixels: &[u8], width: usize, height: usize) -> Result<Texture> {
+        self.upload(None, pixels, width, height, width * 4, false)
+    }
+
     /// Draws `placements` in order over `background` and returns the surface to present.
     pub fn render(&mut self, background: [f64; 4], placements: &[Placement]) -> Result<&IOSurfaceRef> {
         let target = &self.targets[self.next_target];

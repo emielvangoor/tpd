@@ -45,8 +45,11 @@ extension VMBundle {
             VZVirtioBlockDeviceConfiguration(attachment: try VZDiskImageStorageDeviceAttachment(url: disk, readOnly: false)),
         ]
         configuration.networkDevices = [network]
-        configuration.keyboards = [VZMacKeyboardConfiguration()]
-        configuration.pointingDevices = [VZMacTrackpadConfiguration(), VZUSBScreenCoordinatePointingDeviceConfiguration()]
+        // USB devices are plain IOHID devices in the guest, readable without WindowServer. The
+        // Mac keyboard/trackpad go through AppleVirtualPlatformHIDBridge into the HID event system
+        // that WindowServer hosts, and the bridge busy-loops without it (docs/probes/p3).
+        configuration.keyboards = [VZUSBKeyboardConfiguration()]
+        configuration.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
         configuration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         configuration.directorySharingDevices = [share]
         try configuration.validate()
