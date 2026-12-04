@@ -22,7 +22,7 @@ WindowServer. That is functionally Parallels with Omarchy, whatever it saves in 
 | tpd's role | Display (IOMobileFramebuffer + Metal), input (IOHID), login (greeter, tpd-session), the Linux VM's lifecycle, and showing Hyprland's output fullscreen |
 | macOS apps | Dropped: no Mac app bridge (old M7). Only Linux apps |
 | Takeover | Two modes: persistent (`takeover.sh on`, boot straight into tpd) and a one-shot "tpd now" that boots out WindowServer and loginwindow from a running Mac and changes nothing on disk, so a reboot returns to macOS. SIP off is inherent to both: it is what removing WindowServer requires. `amfi_get_out_of_my_way=1` is not inherent and is to be removed (probe P7) |
-| Security posture | As for any hypervisor host: the VM boundary is the wall. The macOS side runs only tpd, tpd-session, the VM runner and Apple's daemons; the VM runner runs in a macOS sandbox profile (the GPU path, virglrenderer + MoltenVK, is the largest host-side attack surface); FileVault on |
+| Security posture | As for any hypervisor host: the VM boundary is the wall. The macOS side runs only tpd, tpd-session, the VM runner and Apple's daemons; the VM runner runs in a macOS sandbox profile (the GPU path, virglrenderer + KosmicKrisp, is the largest host-side attack surface); FileVault on |
 | Performance | Slower in the development VM is acceptable. The real-Mac path keeps the no-performance-hit rule: GPU rendering and zero-copy display are requirements, not optimizations |
 | tpd's own tiling, workspaces, layer-shell | Kept until nested Hyprland is proven (stage 2); removed afterwards with every protocol only Hyprland's clients needed |
 
@@ -34,24 +34,24 @@ flowchart LR
     APPS["ghostty, Firefox, walker, waybar, mako …"] --> H["Hyprland (nested Wayland backend)"]
     H --> GL["Zink (GLES) → Venus (Vulkan), patched Mesa"]
   end
-  GL -- "virtio-gpu: Vulkan on the Mac GPU via MoltenVK" --> GPU["Apple GPU"]
-  H -- "stage 2: waypipe; stage 3: cross-domain, dmabuf = IOSurface" --> T["tpd: fullscreen surface, scanout"]
+  GL -- "virtio-gpu: Vulkan on the Mac GPU via KosmicKrisp" --> GPU["Apple GPU"]
+  H -- "stage 2: waypipe; stage 4: cross-domain, dmabuf = Metal memory" --> T["tpd: fullscreen surface, scanout"]
   T -- "every key and pointer event" --> H
 ```
 
-- **GPU**: libkrun's virtio-gpu with Venus only (`VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL`),
-  executed by virglrenderer on MoltenVK; libkrun is built by us (`scripts/build-libkrun.sh`) with
-  the TSI DNS fix of libkrunfw issue #157. Guest Mesa is nixpkgs' (26.3.1) with one hunk: upstream
-  queries `VIRTGPU_PARAM_BLOB_ALIGNMENT`, which the 6.12 guest kernel predates, so the patch
-  defaults it to 16 KiB (`hv_vm_map` maps 16 KiB pages). Proven: `vulkaninfo` shows "Virtio-GPU
-  Venus (Apple M4 Pro)". Hyprland renders with GLES only, so it needs Zink over Venus.
-- **GPU memory export (the blocker)**: the macOS virglrenderer (slp 0.10.4e-krunkit) cannot export
-  device memory, so Venus offers the guest no `VK_KHR_external_memory_fd`,
-  `VK_EXT_external_memory_dma_buf` or `VK_EXT_image_drm_format_modifier`. Without them Zink
-  rejects the device (no GLES, so no GPU Hyprland) and no Venus frame can reach a Wayland
-  compositor. Fix on the host: back exportable device memory with IOSurfaces (MoltenVK's
-  `VK_EXT_metal_objects` is the intended mechanism, unverified), so a guest dmabuf is a host
-  IOSurface that cross-domain hands to tpd.
+- **GPU**: libkrun's virtio-gpu with Venus only, executed by virglrenderer 1.3.0 (startergo's
+  tap and OmacVM's macOS patches plus ours, render server as a thread) on KosmicKrisp, Mesa's
+  Vulkan driver on Metal, patched for transform feedback and RGB32 texel buffers; libkrun,
+  virglrenderer, KosmicKrisp and the guest's Mesa (Venus + Zink only) are built by us
+  (`third_party/README.md`). Proven: Zink
+  reports OpenGL 4.6 / ES 3.2 on "Virtio-GPU Venus (Apple M4 Pro) (MESA_KOSMICKRISP)", Ghostty
+  renders on it, idle at ~1.5% host CPU.
+- **GPU memory export (guest side done)**: Venus offers `VK_KHR_external_memory_fd`,
+  `VK_EXT_external_memory_dma_buf` and `VK_EXT_image_drm_format_modifier` (LINEAR), emulated on
+  the host by Metal heap export; Zink exports GL textures as dma-bufs
+  (`EGL_MESA_image_dma_buf_export`). Open: handing that memory to tpd without a copy
+  (cross-domain, stage 4). Until then apps present through wl_shm (`MESA_VK_WSI_DEBUG=sw`), one
+  read-back per frame.
 - **Nix**: multi-user Nix in Alpine (daemon started by init, `nixbld` users), a registry pin so
   apps, Hyprland and the GPU drivers share one nixpkgs revision and glibc. Hyprland and Omarchy's
   programs come from nixpkgs.
@@ -68,8 +68,8 @@ flowchart LR
 | # | Stage | Done when |
 |---|---|---|
 | 1 ✅ | Venus GPU + Nix in the VM | `vulkaninfo` shows the Venus device on the Apple GPU; `nix profile add nixpkgs#…` works as user tpd; idle CPU still 0 |
-| 2 | Probe: Hyprland nested through waypipe in the development setup, rendering in software (llvmpipe) | Hyprland starts and shows a terminal in tpd, or the exact missing protocol (dmabuf, others) is known |
-| 3 | GPU memory export: virglrenderer exports Venus device memory as IOSurfaces; the guest gets dma_buf external memory and DRM modifiers; Zink accepts Venus | Zink GLES runs on Venus in the guest (`eglinfo`, a GLES app); a Venus-rendered buffer is visible as an IOSurface on the host |
+| 2 | Probe: Hyprland nested through waypipe in the development setup, rendering on the GPU (Zink) and presenting through wl_shm | Hyprland starts and shows a terminal in tpd, or the exact missing protocol (dmabuf, others) is known |
+| 3 ✅ (guest) | GPU memory export: Venus device memory exported (Metal heaps on the host); the guest gets dma_buf external memory and DRM modifiers; Zink accepts Venus | Zink runs on Venus in the guest: OpenGL 4.6 / ES 3.2 (`eglinfo`), Ghostty on GL; GL textures export as dma-bufs. Host-side hand-over to tpd moves to stage 4 |
 | 4 | M6, real hardware: tpd on a dedicated Mac, the Linux VM on the same machine, cross-domain carrying the exported buffers to tpd | GPU-rendered Hyprland on the internal panel with no copy; built-in keyboard and trackpad; sleep and wake; no watchdog panic |
 | 5 | "tpd now" one-shot takeover | from a logged-in Mac, one command reaches the tpd greeter; a reboot restores macOS |
 | 6 | Omarchy | Omarchy's configs, themes and keybinds run unchanged; tpd slimmed down to the host role |
@@ -79,9 +79,9 @@ flowchart LR
 
 - Hyprland's nested backend may need protocols beyond dmabuf (e.g. explicit sync); stage 2
   lists them.
-- GPU memory export (stage 3) is the largest piece of new work: a change to virglrenderer's Venus
-  backend on macOS (no upstream support, slp's fork is the only macOS build) and to what the guest
-  kernel and Mesa see. It decides whether Linux on this Mac is GPU-rendered at all.
+- Zero-copy hand-over (stage 4): Venus memory is exported as Metal heaps on the host; tpd has to
+  scan out from them (or IOSurfaces made from them) through cross-domain. Until then each frame is
+  read back into shared memory in the VM.
 - Cross-domain on macOS: libkrun's rutabaga support is proven on Linux hosts; carrying IOSurfaces
   through it is ours to build.
 - Real hardware (stage 4): display controller behaviour, the trackpad without WindowServer's HID
