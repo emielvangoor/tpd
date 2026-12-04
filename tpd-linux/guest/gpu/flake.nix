@@ -1,10 +1,17 @@
 {
-  description = "tpd-linux: the GPU drivers (Venus, Zink) and Hyprland, the desktop tpd shows";
+  description = "tpd-linux: the GPU drivers (Venus, Zink) and the desktop tpd shows (Hyprland, Noctalia)";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # The desktop shell (bar, launcher, notifications, panels), built from the drivers' nixpkgs.
+    noctalia = {
+      url = "github:noctalia-dev/noctalia/v5.6.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
   outputs =
-    { nixpkgs, ... }:
+    { nixpkgs, noctalia, ... }:
     let
       pkgs = nixpkgs.legacyPackages.aarch64-linux;
     in
@@ -24,6 +31,7 @@
               ./mesa-venus-blob-alignment.patch
               ./mesa-egl-zink-kopper-fallback.patch
               ./mesa-zink-linear-modifier-usage.patch
+              ./mesa-zink-kopper-window-destroyed.patch
             ];
             # VA (video) needs a hardware or virgl driver this build leaves out. Meson keeps the
             # last value of an option. OpenCL and the CLC tools stay: nixpkgs' install scripts
@@ -38,5 +46,7 @@
           patches = (old.patches or [ ]) ++ [ ./aquamarine-wayland-buffer-scale.patch ];
         });
       };
+
+      packages.aarch64-linux.noctalia = noctalia.packages.aarch64-linux.default;
     };
 }

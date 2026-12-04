@@ -32,7 +32,7 @@ const WAYPIPE_PORT: u32 = 6000;
 const AGENT_PORT: u32 = 6001;
 
 /// Files `create` copies into the bootstrap root; bootstrap.sh installs them into the image.
-const GUEST_FILES: [(&str, &str); 11] = [
+const GUEST_FILES: [(&str, &str); 12] = [
     ("bootstrap.sh", include_str!("../guest/bootstrap.sh")),
     ("provision.sh", include_str!("../guest/provision.sh")),
     ("init.sh", include_str!("../guest/init.sh")),
@@ -43,6 +43,7 @@ const GUEST_FILES: [(&str, &str); 11] = [
     ("mesa-venus-blob-alignment.patch", include_str!("../guest/gpu/mesa-venus-blob-alignment.patch")),
     ("mesa-egl-zink-kopper-fallback.patch", include_str!("../guest/gpu/mesa-egl-zink-kopper-fallback.patch")),
     ("mesa-zink-linear-modifier-usage.patch", include_str!("../guest/gpu/mesa-zink-linear-modifier-usage.patch")),
+    ("mesa-zink-kopper-window-destroyed.patch", include_str!("../guest/gpu/mesa-zink-kopper-window-destroyed.patch")),
     ("aquamarine-wayland-buffer-scale.patch", include_str!("../guest/gpu/aquamarine-wayland-buffer-scale.patch")),
 ];
 

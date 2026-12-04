@@ -1,0 +1,146 @@
+zink: a drawable's window going away. eglDestroySurface returned while a present was still
+on its way (Venus presents on a thread of its own), which then attached and committed to a
+wl_surface the app had already destroyed: the compositor ended the client ("invalid object").
+And its displaytarget, alive until its last resource reference, stayed in the screen's table, so a
+new wl_surface at the same address got the old swapchain and VkSurface (get_fifo on a dead
+surface id). Noctalia died closing or reopening a panel in nested Hyprland. Destroying a window
+drawable now waits until the queue is idle, as zink does before recreating a swapchain, and
+takes the displaytarget out of the table.
+
+--- a/src/gallium/drivers/zink/zink_kopper.c
++++ b/src/gallium/drivers/zink/zink_kopper.c
+@@ -259,13 +259,16 @@
+ {
+    if (!cdt->surface)
+       return;
+-   simple_mtx_lock(&screen->dt_lock);
+-   struct hash_entry *he = find_dt_entry(screen, cdt);
+-   assert(he);
+-   /* this deinits the registered entry, which should always be the "right" entry */
+-   cdt = he->data;
+-   _mesa_hash_table_remove(&screen->dts, he);
+-   simple_mtx_unlock(&screen->dt_lock);
++   /* a window destroyed before its last reference left the table then */
++   if (!cdt->detached) {
++      simple_mtx_lock(&screen->dt_lock);
++      struct hash_entry *he = find_dt_entry(screen, cdt);
++      assert(he);
++      /* this deinits the registered entry, which should always be the "right" entry */
++      cdt = he->data;
++      _mesa_hash_table_remove(&screen->dts, he);
++      simple_mtx_unlock(&screen->dt_lock);
++   }
+    struct kopper_swapchain *cswap = cdt->swapchain;
+    cdt->swapchain = NULL;
+    destroy_swapchain(screen, cswap);
+@@ -275,6 +278,36 @@
+    cdt->surface = VK_NULL_HANDLE;
+ }
+ 
++/* A drawable's window is going away (the app destroys its surface next):
++ * - its presents have to reach it first: those queued on the flush thread, and those the Vulkan
++ *   driver makes on a thread of its own (Venus without implicit fencing), done once the queue
++ *   is idle;
++ * - its displaytarget lives on until its last resource reference, but leaves the table now: a
++ *   new window at the same address must not get this one's swapchain and surface */
++void
++zink_kopper_window_destroyed(struct pipe_resource *pres)
++{
++   struct zink_screen *screen = zink_screen(pres->screen);
++   struct kopper_displaytarget *cdt = zink_resource(pres)->obj->dt;
++   if (!cdt)
++      return;
++   if (cdt->async)
++      util_queue_finish(&screen->flush_queue);
++   simple_mtx_lock(screen->queue_lock);
++   VkResult result = VKSCR(QueueWaitIdle)(screen->queue);
++   simple_mtx_unlock(screen->queue_lock);
++   if (result != VK_SUCCESS)
++      mesa_loge("ZINK: vkQueueWaitIdle failed (%s)", vk_Result_to_str(result));
++
++   simple_mtx_lock(&screen->dt_lock);
++   struct hash_entry *he = find_dt_entry(screen, cdt);
++   if (he && he->data == cdt) {
++      _mesa_hash_table_remove(&screen->dts, he);
++      cdt->detached = true;
++   }
++   simple_mtx_unlock(&screen->dt_lock);
++}
++
+ static struct kopper_swapchain *
+ kopper_CreateSwapchain(struct zink_screen *screen, struct kopper_displaytarget *cdt, unsigned w, unsigned h, VkResult *result)
+ {
+--- a/src/gallium/drivers/zink/zink_kopper.h
++++ b/src/gallium/drivers/zink/zink_kopper.h
+@@ -102,6 +102,7 @@
+    VkImageFormatListCreateInfo format_list;
+    enum kopper_type type;
+    bool is_kill;
++   bool detached; // the window went away: no longer in zink_screen::dts
+    VkPresentModeKHR present_mode;
+    unsigned readback_counter;
+ 
+@@ -181,6 +182,8 @@
+ zink_kopper_readback_update(struct zink_context *ctx, struct zink_resource *res);
+ void
+ zink_kopper_deinit_displaytarget(struct zink_screen *screen, struct kopper_displaytarget *cdt);
++void
++zink_kopper_window_destroyed(struct pipe_resource *pres);
+ bool
+ zink_kopper_update(struct pipe_screen *pscreen, struct pipe_resource *pres, int *w, int *h);
+ bool
+--- a/src/gallium/frontends/dri/dri_drawable.c
++++ b/src/gallium/frontends/dri/dri_drawable.c
+@@ -259,6 +259,10 @@
+    struct dri_screen *screen = drawable->screen;
+    int i;
+ 
++   /* before the buffers go: the window goes away with the drawable */
++   if (screen->type == DRI_SCREEN_KOPPER)
++      kopper_window_destroyed(drawable);
++
+    for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
+       pipe_resource_reference(&drawable->textures[i], NULL);
+    for (i = 0; i < ST_ATTACHMENT_COUNT; i++)
+--- a/src/gallium/frontends/dri/dri_drawable.h
++++ b/src/gallium/frontends/dri/dri_drawable.h
+@@ -235,6 +235,8 @@
+ kopper_init_drawable(struct dri_drawable *drawable, bool isPixmap, int alphaBits);
+ void
+ kopper_destroy_drawable(struct dri_drawable *drawable);
++void
++kopper_window_destroyed(struct dri_drawable *drawable);
+ static inline void
+ kopper_flush_swapbuffers(struct dri_context *ctx,
+                          struct dri_drawable *drawable)
+--- a/src/gallium/frontends/dri/kopper.c
++++ b/src/gallium/frontends/dri/kopper.c
+@@ -439,6 +439,14 @@
+ }
+ 
+ void
++kopper_window_destroyed(struct dri_drawable *drawable)
++{
++   struct pipe_resource *back = drawable->textures[ST_ATTACHMENT_BACK_LEFT];
++   if (drawable->is_window && back)
++      zink_kopper_window_destroyed(back);
++}
++
++void
+ kopper_destroy_drawable(struct dri_drawable *drawable)
+ {
+ #ifdef VK_USE_PLATFORM_XCB_KHR
+--- a/src/gallium/frontends/dri/kopper_stubs.c
++++ b/src/gallium/frontends/dri/kopper_stubs.c
+@@ -51,6 +51,11 @@
+ }
+ 
+ void
++kopper_window_destroyed(struct dri_drawable *drawable)
++{
++}
++
++void
+ kopper_allocate_textures(struct dri_context *ctx,
+                          struct dri_drawable *drawable,
+                          const enum st_attachment_type *statts,

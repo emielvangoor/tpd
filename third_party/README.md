@@ -97,6 +97,14 @@ plus:
   `INPUT_ATTACHMENT`, which Zink itself leaves out of linear shared images and KosmicKrisp cannot
   give a linear image, so every such image was refused: `EGL_MESA_image_dma_buf_export` returned
   fd -1, and importing a dma-buf as a render target failed (nested Hyprland could not render).
+- `mesa-zink-kopper-window-destroyed.patch`: when an EGL window went away, `eglDestroySurface`
+  returned while a present was still on its way (Venus presents on a thread of its own), which
+  then attached and committed to a `wl_surface` the app had already destroyed; and its
+  displaytarget, alive until its last resource reference, stayed in Zink's table, so a new
+  `wl_surface` at the same address got the old swapchain. Either way the compositor ended the
+  client ("invalid object"): Noctalia died closing or reopening any panel. Destroying a window
+  drawable now waits until the queue is idle (as Zink does before recreating a swapchain) and
+  takes the displaytarget out of the table. Upstream `main` has both gaps; to be proposed there.
 
 ## aquamarine (guest, patch only)
 
