@@ -11,8 +11,10 @@ build:
 test:
 	swift test
 
-# Copies the guest agent and guest scripts into the folder every VM mounts read-only at
-# "/Volumes/My Shared Files".
+# Copies the guest agent, guest scripts, probes and the tpd binaries (Cargo workspace one level up)
+# into the folder every VM mounts read-only at "/Volumes/My Shared Files".
 stage: build
+	cargo build --release --manifest-path ../Cargo.toml
 	mkdir -p $(SHARE)
 	cp $(BIN)/tpd-guestd $(BIN)/probe-iomfb $(BIN)/probe-metal guest/install-guestd.sh guest/dev.tpd.guestd.plist guest/provision.sh $(SHARE)/
+	cp ../target/release/tpd ../target/release/tpd-demo-client $(SHARE)/

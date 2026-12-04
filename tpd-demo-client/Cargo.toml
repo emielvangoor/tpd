@@ -1,0 +1,10 @@
+[package]
+name = "tpd-demo-client"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+libc = "0.2.191"
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client"] }

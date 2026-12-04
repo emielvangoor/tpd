@@ -1,0 +1,16 @@
+[package]
+name = "tpd"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+libc = "0.2.191"
+objc2 = "0.6.5"
+objc2-core-foundation = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-io-surface = "0.3.2"
+objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
+smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop"] }
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"

@@ -165,7 +165,7 @@ over the network. Prior art to read: Tart `Sources/tart/VM.swift` and `Platform/
 |---|---|---|
 | M0 ✅ | `tpdvm` boots a golden guest: SIP off, SSH, vsock exec, clone reset | harness |
 | P | Probes in the guest (below) | the takeover premises |
-| M1 | tpd shows Wayland windows: minimal compositor on the `iomfb` backend in the guest, a Wayland client on screen | Wayland core + output |
+| M1 ✅ | tpd shows Wayland windows: minimal compositor on the `iomfb` backend in the guest, a Wayland client on screen (`docs/milestones/m1.md`) | Wayland core + output |
 | M2 | Input: keyboard and trackpad into tpd and its clients | input path (P4) |
 | M3 | Usable session: tiling, workspaces, keybinds, own bar and launcher | the desktop |
 | M4 | Linux VM lane: headless libkrun VM at login, Firefox from the VM as a tpd window via waypipe. During development libkrun runs on the host (macOS guests have no nested virtualization) and waypipe reaches the guest's tpd over the network | Linux apps |
