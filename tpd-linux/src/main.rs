@@ -1,11 +1,11 @@
-//! tpd-linux: the headless Linux VM that runs Linux apps for tpd (libkrun, Alpine Linux).
+//! tpd-linux: the headless Linux VM that runs the desktop for tpd (libkrun, Alpine Linux + Nix).
 //!
-//! Every app runs under `waypipe server` in the VM and reaches a `waypipe client` next to tpd, so
-//! its windows are ordinary tpd windows (the ChromeOS/Crostini model).
+//! The session's desktop, Hyprland, runs under `waypipe server` in the VM and reaches a `waypipe
+//! client` next to tpd, which shows it fullscreen; Linux apps run inside Hyprland.
 //!
-//!   tpd-linux create              build ~/.tpd/linux/root.img (Alpine + foot, waybar, fuzzel, …)
+//!   tpd-linux create              build ~/.tpd/linux/root.img (Alpine, Nix, GPU drivers, Hyprland)
 //!   tpd-linux run                 boot it; vsock 6000 → $DIR/waypipe.sock, $DIR/agent.sock → 6001
-//!   tpd-linux exec <command…>     start a Linux app (through the agent)
+//!   tpd-linux exec <command…>     run a command in the VM's session (through the agent)
 //!   tpd-linux relay <from> <to>   forward connections: unix:PATH or tcp:HOST:PORT on either side
 //!
 //! The VM's waypipe connections need `waypipe --compress none -s $DIR/waypipe.sock client` running
@@ -32,19 +32,18 @@ const WAYPIPE_PORT: u32 = 6000;
 const AGENT_PORT: u32 = 6001;
 
 /// Files `create` copies into the bootstrap root; bootstrap.sh installs them into the image.
-const GUEST_FILES: [(&str, &str); 12] = [
+const GUEST_FILES: [(&str, &str); 11] = [
     ("bootstrap.sh", include_str!("../guest/bootstrap.sh")),
     ("provision.sh", include_str!("../guest/provision.sh")),
     ("init.sh", include_str!("../guest/init.sh")),
     ("launch.sh", include_str!("../guest/launch.sh")),
     ("session.sh", include_str!("../guest/session.sh")),
+    ("hyprland.lua", include_str!("../guest/hyprland.lua")),
     ("gpu-flake.nix", include_str!("../guest/gpu/flake.nix")),
     ("mesa-venus-blob-alignment.patch", include_str!("../guest/gpu/mesa-venus-blob-alignment.patch")),
     ("mesa-egl-zink-kopper-fallback.patch", include_str!("../guest/gpu/mesa-egl-zink-kopper-fallback.patch")),
     ("mesa-zink-linear-modifier-usage.patch", include_str!("../guest/gpu/mesa-zink-linear-modifier-usage.patch")),
-    ("waybar.jsonc", include_str!("../guest/waybar.jsonc")),
-    ("waybar.css", include_str!("../guest/waybar.css")),
-    ("mako.conf", include_str!("../guest/mako.conf")),
+    ("aquamarine-wayland-buffer-scale.patch", include_str!("../guest/gpu/aquamarine-wayland-buffer-scale.patch")),
 ];
 
 fn dir() -> Result<PathBuf> {

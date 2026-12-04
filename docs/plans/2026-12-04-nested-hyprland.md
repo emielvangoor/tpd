@@ -24,7 +24,7 @@ WindowServer. That is functionally Parallels with Omarchy, whatever it saves in 
 | Takeover | Two modes: persistent (`takeover.sh on`, boot straight into tpd) and a one-shot "tpd now" that boots out WindowServer and loginwindow from a running Mac and changes nothing on disk, so a reboot returns to macOS. SIP off is inherent to both: it is what removing WindowServer requires. `amfi_get_out_of_my_way=1` is not inherent and is to be removed (probe P7) |
 | Security posture | As for any hypervisor host: the VM boundary is the wall. The macOS side runs only tpd, tpd-session, the VM runner and Apple's daemons; the VM runner runs in a macOS sandbox profile (the GPU path, virglrenderer + KosmicKrisp, is the largest host-side attack surface); FileVault on |
 | Performance | Slower in the development VM is acceptable. The real-Mac path keeps the no-performance-hit rule: GPU rendering and zero-copy display are requirements, not optimizations |
-| tpd's own tiling, workspaces, layer-shell | Kept until nested Hyprland is proven (stage 2); removed afterwards with every protocol only Hyprland's clients needed |
+| tpd's own tiling, workspaces, layer-shell | Removed. tpd shows one fullscreen window, the greeter (an xdg toplevel) and then the session's Hyprland, and offers only what aquamarine binds: `wl_compositor` 6, `wl_shm`, linux-dmabuf, xdg-shell, `wl_seat` |
 
 ## Architecture
 
@@ -58,13 +58,16 @@ flowchart LR
 - **Buffers**: Hyprland's nested backend (aquamarine's Wayland backend) requires
   `zwp_linux_dmabuf_v1` version 4 with a main device and `wl_compositor` version 6 from its
   parent, allocates its output buffers with GBM on that device, and hands them over as dma-bufs.
+  It renders at tpd's scale: our aquamarine patch takes `wl_surface.preferred_buffer_scale`.
   In development: tpd offers both (LINEAR ARGB/XRGB); waypipe in the VM (from Nix, so it loads
   Venus) reads each dma-buf, and waypipe-darwin recreates it in shared memory that tpd maps. On
   real hardware libkrun's rutabaga cross-domain channel carries the exported Metal memory to
   tpd instead, with no copy.
-- **Input**: tpd forwards all keyboard and pointer input to the focused fullscreen surface and
-  keeps only its own reserved bindings (logout, VT-style escape hatch). Hyprland owns every other
-  keybind.
+- **Session**: tpd's `autostart` starts Hyprland in the VM through its watchdog
+  (`tpd-linux exec start-hyprland --no-nixgl`: the drivers are in `/run/opengl-driver`, as on
+  NixOS) with the image's `hyprland.lua`; logout asks the session's windows to close.
+- **Input**: tpd forwards all keyboard and pointer input to the fullscreen window and keeps one
+  binding, Ctrl+Alt+Backspace (logout). Hyprland owns every other keybind.
 
 ## Stages
 
@@ -75,7 +78,7 @@ flowchart LR
 | 3 ✅ (guest) | GPU memory export: Venus device memory exported (Metal heaps on the host); the guest gets dma_buf external memory and DRM modifiers; Zink accepts Venus | Zink runs on Venus in the guest: OpenGL 4.6 / ES 3.2 (`eglinfo`), Ghostty on GL; GL textures export as dma-bufs. Host-side hand-over to tpd moves to stage 4 |
 | 4 | M6, real hardware: tpd on a dedicated Mac, the Linux VM on the same machine, cross-domain carrying the exported buffers to tpd | GPU-rendered Hyprland on the internal panel with no copy; built-in keyboard and trackpad; sleep and wake; no watchdog panic |
 | 5 | "tpd now" one-shot takeover | from a logged-in Mac, one command reaches the tpd greeter; a reboot restores macOS |
-| 6 | Omarchy | Omarchy's configs, themes and keybinds run unchanged; tpd slimmed down to the host role |
+| 6 | Omarchy | Omarchy's configs, themes and keybinds run unchanged |
 | P7 | Without `amfi_get_out_of_my_way`: drop the console user from tpd-session, or have configd write it without a restricted entitlement on our side | AMFI stays enforcing; with the console user gone, idle CPU must stay at 0.0% for 10 min. The audiomxd/launchd/configd retry loops (~110% CPU) the console user fixed must not return: each loop gets a root fix or P7 fails and the boot-arg stays |
 
 ## Risks

@@ -2,11 +2,8 @@
 //! and `/etc/tpd/config.toml` that exists. Every field is optional.
 //!
 //! ```toml
-//! terminal = "foot"
-//! launcher = "fuzzel"
-//! autostart = ["waybar", "mako"]
+//! autostart = ["tpd-linux exec start-hyprland --no-nixgl"]
 //! greeter = "/usr/local/bin/tpd-greeter"
-//! gaps = 8
 //!
 //! [keyboard]
 //! layout = "us"
@@ -22,16 +19,10 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// Started by Super+Return.
-    pub terminal: String,
-    /// Started by Super+D.
-    pub launcher: String,
-    /// Shell commands started in every new session (bar, notification daemon, …).
+    /// Shell commands started in every new session (the desktop).
     pub autostart: Vec<String>,
     /// The login screen: a greetd greeter, run as `nobody` while nobody is logged in.
     pub greeter: String,
-    /// Logical pixels between tiles and around the tiled area.
-    pub gaps: i32,
     pub keyboard: Keyboard,
 }
 
@@ -46,11 +37,8 @@ pub struct Keyboard {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            terminal: "foot".into(),
-            launcher: "fuzzel".into(),
             autostart: Vec::new(),
             greeter: "/usr/local/bin/tpd-greeter".into(),
-            gaps: 8,
             keyboard: Keyboard::default(),
         }
     }
@@ -86,15 +74,14 @@ mod tests {
 
     #[test]
     fn partial_file_keeps_defaults() {
-        let config: Config = toml::from_str("terminal = \"alacritty\"\n[keyboard]\nlayout = \"de\"").unwrap();
-        assert_eq!(config.terminal, "alacritty");
-        assert_eq!(config.launcher, "fuzzel");
-        assert_eq!(config.gaps, 8);
+        let config: Config = toml::from_str("autostart = [\"desktop\"]\n[keyboard]\nlayout = \"de\"").unwrap();
+        assert_eq!(config.autostart, ["desktop"]);
+        assert_eq!(config.greeter, "/usr/local/bin/tpd-greeter");
         assert_eq!(config.keyboard.layout, "de");
     }
 
     #[test]
     fn unknown_keys_are_rejected() {
-        assert!(toml::from_str::<Config>("terminl = \"foot\"").is_err());
+        assert!(toml::from_str::<Config>("autostrat = [\"desktop\"]").is_err());
     }
 }

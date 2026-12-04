@@ -407,6 +407,7 @@ impl Tpd {
         }
         if matches!(was, Phase::Running { .. } | Phase::Starting) {
             info!("session ended");
+            self.close_windows();
             if let Err(error) = self.hand_runtime_to(0) {
                 warn!("runtime directory: {error:#}");
             }
@@ -438,7 +439,7 @@ impl Tpd {
         self.login.send(&format!("spawn {command}"));
     }
 
-    /// Super+Shift+E: closing the agent's input stops the session's programs and logs out.
+    /// Ctrl+Alt+Backspace: closing the agent's input stops the session's programs and logs out.
     pub fn logout(&mut self) {
         if self.login.session_running() {
             info!("logout");

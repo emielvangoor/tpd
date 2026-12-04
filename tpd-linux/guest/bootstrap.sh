@@ -14,12 +14,10 @@ install -m 755 /tpd/guest/init.sh /mnt/root/usr/local/libexec/tpd-linux-init
 install -m 755 /tpd/guest/launch.sh /mnt/root/usr/local/libexec/tpd-linux-launch
 install -D -m 644 /tpd/guest/session.sh /mnt/root/etc/tpd-linux/session
 install -D -m 644 /tpd/guest/gpu-flake.nix /mnt/root/etc/tpd-linux/gpu/flake.nix
-install -m 644 /tpd/guest/mesa-*.patch /mnt/root/etc/tpd-linux/gpu/
-install -D -m 644 /tpd/guest/waybar.jsonc /mnt/root/etc/xdg/waybar/config.jsonc
-install -D -m 644 /tpd/guest/waybar.css /mnt/root/etc/xdg/waybar/style.css
-# mako reads only per-user configuration; adduser copies /etc/skel into the new home.
-install -D -m 644 /tpd/guest/mako.conf /mnt/root/etc/skel/.config/mako/config
-# Without a settings daemon, GTK and fuzzel ask for the theme named "default" (cursors, icons).
+install -m 644 /tpd/guest/*.patch /mnt/root/etc/tpd-linux/gpu/
+# The desktop's configuration; adduser copies /etc/skel into the new home.
+install -D -m 644 /tpd/guest/hyprland.lua /mnt/root/etc/skel/.config/hypr/hyprland.lua
+# Without a settings daemon, GTK asks for the theme named "default" (cursors, icons).
 install -d /mnt/root/usr/share/icons/default
 printf '[Icon Theme]\nInherits=Adwaita\n' > /mnt/root/usr/share/icons/default/index.theme
 

@@ -1,6 +1,6 @@
-//! tpd-greeter: the login screen. A full-screen layer-shell overlay that logs in through the greetd
-//! IPC protocol on $GREETD_SOCK (tpd serves it; any greetd greeter works with tpd and this one
-//! works with greetd). tpd starts it as an unprivileged user with the Wayland connection on
+//! tpd-greeter: the login screen. A fullscreen xdg toplevel that logs in through the greetd IPC
+//! protocol on $GREETD_SOCK (tpd serves it; any greetd greeter works with tpd and this one works
+//! with greetd). tpd starts it as an unprivileged user with the Wayland connection on
 //! $WAYLAND_SOCKET.
 
 mod draw;
@@ -16,17 +16,15 @@ use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
-use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::protocol::wl_shm::{self, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
-use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
-use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1};
-use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
-    self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1,
-};
+use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
+use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
+use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 use xkbcommon::xkb;
 
 use crate::draw::{Canvas, Color};
@@ -131,7 +129,7 @@ struct Greeter {
     shm: WlShm,
     surface: WlSurface,
     keyboard: Keyboard,
-    /// Logical size from the layer surface's configure.
+    /// Logical size from the toplevel's configure.
     size: (i32, i32),
     scale: i32,
     buffers: Option<Buffers>,
@@ -263,31 +261,55 @@ impl Dispatch<WlRegistry, GlobalListContents> for Greeter {
     }
 }
 
-impl Dispatch<ZwlrLayerSurfaceV1, ()> for Greeter {
+impl Dispatch<XdgWmBase, ()> for Greeter {
+    fn event(_: &mut Self, base: &XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for Greeter {
     fn event(
         greeter: &mut Self,
-        surface: &ZwlrLayerSurfaceV1,
-        event: zwlr_layer_surface_v1::Event,
+        surface: &XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+            greeter.configured = true;
+            greeter.dirty = true;
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for Greeter {
+    fn event(
+        greeter: &mut Self,
+        _: &XdgToplevel,
+        event: xdg_toplevel::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
-            zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
-                surface.ack_configure(serial);
-                greeter.size = (width as i32, height as i32);
-                greeter.configured = true;
-                greeter.dirty = true;
+            // Fullscreen: tpd sends the output's size.
+            xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
+                greeter.size = (width, height);
             }
-            zwlr_layer_surface_v1::Event::Closed => greeter.running = false,
+            xdg_toplevel::Event::Close => greeter.running = false,
             _ => {}
         }
     }
 }
 
-impl Dispatch<WlOutput, ()> for Greeter {
-    fn event(greeter: &mut Self, _: &WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let wl_output::Event::Scale { factor } = event {
+/// wl_compositor 6: the scale to render at comes with the surface.
+impl Dispatch<WlSurface, ()> for Greeter {
+    fn event(greeter: &mut Self, _: &WlSurface, event: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_surface::Event::PreferredBufferScale { factor } = event {
             greeter.scale = factor.max(1);
             greeter.dirty = true;
         }
@@ -396,8 +418,6 @@ impl Greeter {
 delegate_noop!(Greeter: ignore WlCompositor);
 delegate_noop!(Greeter: ignore WlShm);
 delegate_noop!(Greeter: ignore WlShmPool);
-delegate_noop!(Greeter: ignore WlSurface);
-delegate_noop!(Greeter: ignore ZwlrLayerShellV1);
 
 fn hostname() -> String {
     let mut buffer = [0u8; 256];
@@ -412,17 +432,17 @@ fn main() -> Result<()> {
     let connection = Connection::connect_to_env().context("connect to the compositor")?;
     let (globals, mut queue) = registry_queue_init::<Greeter>(&connection)?;
     let qh = queue.handle();
-    let compositor: WlCompositor = globals.bind(&qh, 1..=4, ()).context("wl_compositor")?;
+    let compositor: WlCompositor = globals.bind(&qh, 6..=6, ()).context("wl_compositor")?;
     let shm: WlShm = globals.bind(&qh, 1..=1, ()).context("wl_shm")?;
-    let layer_shell: ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).context("zwlr_layer_shell_v1")?;
+    let wm_base: XdgWmBase = globals.bind(&qh, 1..=6, ()).context("xdg_wm_base")?;
     let _seat: WlSeat = globals.bind(&qh, 1..=7, ()).context("wl_seat")?;
-    let _output: WlOutput = globals.bind(&qh, 2..=4, ()).context("wl_output")?;
 
     let surface = compositor.create_surface(&qh, ());
-    let layer = layer_shell.get_layer_surface(&surface, None, Layer::Overlay, "greeter".into(), &qh, ());
-    layer.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
-    layer.set_exclusive_zone(-1);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg_surface.get_toplevel(&qh, ());
+    toplevel.set_title("tpd".into());
+    toplevel.set_app_id("tpd-greeter".into());
+    toplevel.set_fullscreen(None);
     surface.commit();
 
     let mut greeter = Greeter {
@@ -447,6 +467,7 @@ fn main() -> Result<()> {
             greeter.draw(&qh)?;
         }
     }
-    layer.destroy();
+    toplevel.destroy();
+    xdg_surface.destroy();
     Ok(())
 }

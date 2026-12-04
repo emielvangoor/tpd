@@ -2,7 +2,7 @@
 # targets drive that guest (the one `make up`/`make guest` started, named in ~/.tpd/guest).
 #
 #   make setup      once: Homebrew packages, xkbcommon, waypipe, build, Linux VM image
-#   make up         start a guest that boots into tpd, wired to the Linux VM (waybar, fuzzel, …)
+#   make up         start a guest that boots into tpd, wired to the Linux VM (nested Hyprland)
 #   make user       create a test account in the guest (ACCOUNT=tpdtest PASSWORD=tpd-login-2026)
 #   make desktop    switch the guest back to the macOS desktop (make boot returns to tpd)
 #   make stop       stop the Linux VM and the guest
@@ -15,7 +15,7 @@ SHARE := /Volumes/My Shared Files
 GUEST = $(shell cat $(HOME)/.tpd/guest 2>/dev/null)
 ACCOUNT ?= tpdtest
 PASSWORD ?= tpd-login-2026
-APP ?= foot
+APP ?= ghostty
 
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
@@ -33,7 +33,7 @@ help:
 	@echo "make user          create ACCOUNT/PASSWORD in the guest ($(ACCOUNT) / $(PASSWORD))"
 	@echo "make boot          guest boots straight into tpd again after make desktop, reboot"
 	@echo "make desktop       guest boots into the macOS desktop again (takeover off), reboot"
-	@echo "make app APP=...   start a Linux app (default: foot)"
+	@echo "make app APP=...   start a Linux app in the session's Hyprland (default: ghostty)"
 	@echo "make log           follow tpd's log in the guest"
 	@echo "make status        guest, Linux VM and tpd state"
 	@echo "make stop          stop the Linux VM and the guest"
@@ -95,8 +95,9 @@ reboot: require-guest
 	@sleep 30; for i in $$(seq 1 60); do $(TPDVM) exec $(GUEST) -- true 2>/dev/null && break; sleep 5; done
 	@echo "$(GUEST) rebooted"
 
+# Into the session's Hyprland: hyprctl's first live instance (a crashed one leaves its directory).
 app:
-	$(TPD_LINUX) exec $(APP)
+	$(TPD_LINUX) exec "hyprctl -i 0 dispatch 'hl.dsp.exec_cmd(\"$(APP)\")'"
 
 log: require-guest
 	$(TPDVM) exec $(GUEST) -- tail -f /var/log/tpd.log

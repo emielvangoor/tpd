@@ -1,16 +1,15 @@
-//! tpd: a Wayland compositor that owns the macOS display through IOMobileFramebuffer, renders with
-//! Metal and reads keyboards and pointers through IOHIDManager.
+//! tpd: the macOS side of the desktop. It owns the display through IOMobileFramebuffer, renders
+//! with Metal, reads keyboards and pointers through IOHIDManager, runs the login, and shows one
+//! fullscreen Wayland window: the greeter, then the session's desktop (nested Hyprland).
 
 mod config;
 mod dmabuf;
 mod handlers;
 mod input;
 mod iomfb;
-mod layout;
 mod login;
 mod renderer;
 mod state;
-mod workspace_protocol;
 
 use std::path::Path;
 use std::sync::Arc;
