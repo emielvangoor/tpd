@@ -22,7 +22,8 @@ use anyhow::{Context, Result, bail, ensure};
 
 const ALPINE_VERSION: &str = "3.25.0";
 const ALPINE_SHA256: &str = "d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672";
-const DISK_SIZE: &str = "16G";
+/// Sparse: only written blocks take space on the Mac (the Nix store grows with apps).
+const DISK_SIZE: &str = "64G";
 const CPUS: u8 = 4;
 const RAM_MIB: u32 = 4096;
 /// Guest → host: each app's waypipe server.
@@ -31,11 +32,14 @@ const WAYPIPE_PORT: u32 = 6000;
 const AGENT_PORT: u32 = 6001;
 
 /// Files `create` copies into the bootstrap root; bootstrap.sh installs them into the image.
-const GUEST_FILES: [(&str, &str); 7] = [
+const GUEST_FILES: [(&str, &str); 10] = [
     ("bootstrap.sh", include_str!("../guest/bootstrap.sh")),
     ("provision.sh", include_str!("../guest/provision.sh")),
     ("init.sh", include_str!("../guest/init.sh")),
     ("launch.sh", include_str!("../guest/launch.sh")),
+    ("session.sh", include_str!("../guest/session.sh")),
+    ("gpu-flake.nix", include_str!("../guest/gpu/flake.nix")),
+    ("mesa-venus-blob-alignment.patch", include_str!("../guest/gpu/mesa-venus-blob-alignment.patch")),
     ("waybar.jsonc", include_str!("../guest/waybar.jsonc")),
     ("waybar.css", include_str!("../guest/waybar.css")),
     ("mako.conf", include_str!("../guest/mako.conf")),
@@ -136,6 +140,30 @@ fn host_time_zone() -> Result<String> {
     Ok(zone.to_owned())
 }
 
+/// The Mac's physical memory in bytes (hw.memsize).
+fn host_memory() -> Result<u64> {
+    let mut bytes = 0u64;
+    let mut size = size_of::<u64>();
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut bytes).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    ensure!(status == 0, "sysctl hw.memsize: {}", std::io::Error::last_os_error());
+    Ok(bytes)
+}
+
+/// The GPU's host-visible window, as krunkit sizes it: RAM plus window must stay below the 36-bit
+/// (64 GiB) guest address limit, less 2 GiB for the start address and rounding.
+fn gpu_window() -> Result<u64> {
+    let ram_rounded_mib = (RAM_MIB as u64 / 1024 + 1) * 1024;
+    Ok(((63_488 - ram_rounded_mib) << 20).min(host_memory()?))
+}
+
 /// Boots the root disk and runs the launch agent until the VM is shut down.
 fn run() -> Result<()> {
     let dir = dir()?;
@@ -149,6 +177,7 @@ fn run() -> Result<()> {
     vm.vsock_port(WAYPIPE_PORT, path_str(&dir.join("waypipe.sock"))?, false)?;
     vm.vsock_port(AGENT_PORT, path_str(&agent)?, true)?;
     vm.console_output(path_str(&dir.join("console.log"))?)?;
+    vm.gpu_venus(gpu_window()?)?;
     let tz = format!("TZ={}", host_time_zone()?);
     vm.exec(
         "/usr/local/libexec/tpd-linux-init",

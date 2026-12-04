@@ -5,6 +5,7 @@ use std::ffi::{CString, c_char};
 use anyhow::{Result, bail, ensure};
 
 unsafe extern "C" {
+    fn krun_init_log(target_fd: i32, level: u32, style: u32, options: u32) -> i32;
     fn krun_create_ctx() -> i32;
     fn krun_set_vm_config(ctx: u32, num_vcpus: u8, ram_mib: u32) -> i32;
     fn krun_set_root(ctx: u32, root_path: *const c_char) -> i32;
@@ -19,6 +20,7 @@ unsafe extern "C" {
     -> i32;
     fn krun_add_vsock_port2(ctx: u32, port: u32, filepath: *const c_char, listen: bool) -> i32;
     fn krun_set_console_output(ctx: u32, filepath: *const c_char) -> i32;
+    fn krun_set_gpu_options2(ctx: u32, virgl_flags: u32, shm_size: u64) -> i32;
     fn krun_start_enter(ctx: u32) -> i32;
 }
 
@@ -40,6 +42,14 @@ pub struct Vm {
 
 impl Vm {
     pub fn new(cpus: u8, ram_mib: u32) -> Result<Self> {
+        // Warnings and errors from the VMM and its devices (the GPU included) to stderr; RUST_LOG
+        // overrides the level.
+        const KRUN_LOG_TARGET_DEFAULT: i32 = -1;
+        const KRUN_LOG_LEVEL_WARN: u32 = 2;
+        const KRUN_LOG_STYLE_NEVER: u32 = 2;
+        check("krun_init_log", unsafe {
+            krun_init_log(KRUN_LOG_TARGET_DEFAULT, KRUN_LOG_LEVEL_WARN, KRUN_LOG_STYLE_NEVER, 0)
+        })?;
         let ctx = unsafe { krun_create_ctx() };
         check("krun_create_ctx", ctx)?;
         let vm = Self { ctx: ctx as u32 };
@@ -58,6 +68,17 @@ impl Vm {
     pub fn disk(&self, id: &str, path: &str) -> Result<()> {
         check("krun_add_disk", unsafe {
             krun_add_disk(self.ctx, c(id).as_ptr(), c(path).as_ptr(), false)
+        })
+    }
+
+    /// A virtio-gpu device: Venus (Vulkan) only, executed on the host GPU through virglrenderer
+    /// and MoltenVK. `window` is the host-visible window in bytes (guest address space, not
+    /// reserved memory).
+    pub fn gpu_venus(&self, window: u64) -> Result<()> {
+        const VIRGLRENDERER_VENUS: u32 = 1 << 6;
+        const VIRGLRENDERER_NO_VIRGL: u32 = 1 << 7;
+        check("krun_set_gpu_options2", unsafe {
+            krun_set_gpu_options2(self.ctx, VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL, window)
         })
     }
 

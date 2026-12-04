@@ -19,7 +19,7 @@ APP ?= foot
 
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help setup build check up guest linux deploy user boot desktop reboot app log status stop require-guest
+.PHONY: help setup build check up guest linux linux-image deploy user boot desktop reboot app log status stop require-guest
 
 help:
 	@echo "make setup         install dependencies, build, create the Linux VM image (once)"
@@ -28,6 +28,7 @@ help:
 	@echo "make up            guest + Linux VM: tpd's login screen in a VM window"
 	@echo "make guest         only start a guest with tpd"
 	@echo "make linux         (re)wire the Linux VM to the running guest; restarts tpd"
+	@echo "make linux-image   rebuild the Linux VM image (guest scripts, Nix, GPU drivers)"
 	@echo "make deploy        build and install into the running guest; restarts tpd"
 	@echo "make user          create ACCOUNT/PASSWORD in the guest ($(ACCOUNT) / $(PASSWORD))"
 	@echo "make boot          guest boots straight into tpd again after make desktop, reboot"
@@ -38,9 +39,10 @@ help:
 	@echo "make stop          stop the Linux VM and the guest"
 
 setup:
-	brew install libkrun libkrunfw e2fsprogs meson bison xkeyboard-config
+	brew install libkrunfw libepoxy molten-vk zig e2fsprogs meson ninja pkgconf bison xkeyboard-config
 	scripts/build-xkbcommon.sh
 	scripts/build-waypipe.sh
+	scripts/build-libkrun.sh
 	$(MAKE) build
 	test -f $(HOME)/.tpd/linux/root.img || $(TPD_LINUX) create
 
@@ -59,6 +61,13 @@ guest:
 
 linux: require-guest
 	scripts/dev-linux.sh $(GUEST)
+
+# The guest scripts, Nix and the GPU drivers live in the image: rebuild it after changing them.
+linux-image: build
+	scripts/dev-linux.sh stop
+	rm -f $(HOME)/.tpd/linux/root.img
+	$(TPD_LINUX) create
+	@echo "Linux VM image rebuilt (make linux starts it for the guest)"
 
 # Keeps the takeover setting: install-tpd.sh reinstalls the job without RunAtLoad.
 deploy: build require-guest

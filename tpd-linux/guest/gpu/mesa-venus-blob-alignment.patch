@@ -1,0 +1,15 @@
+--- a/src/virtio/vulkan/vn_renderer_virtgpu.c
++++ b/src/virtio/vulkan/vn_renderer_virtgpu.c
+@@ -1057,7 +1057,11 @@
+       }
+    }
+ 
+-   gpu->blob_alignment = 1;
++   /* tpd: libkrun on macOS maps host-visible blobs with hv_vm_map, in 16 KiB pages. The guest
++    * kernel (libkrunfw 6.12) predates VIRTGPU_PARAM_BLOB_ALIGNMENT, so the query below fails
++    * and blobs would be aligned to 1. A kernel that reports the alignment overrides this.
++    */
++   gpu->blob_alignment = 16384;
+    val = virtgpu_ioctl_getparam(gpu, VIRTGPU_PARAM_HOST_VISIBLE);
+    if (val) {
+       gpu->bo_blob_mem = VIRTGPU_BLOB_MEM_HOST3D;

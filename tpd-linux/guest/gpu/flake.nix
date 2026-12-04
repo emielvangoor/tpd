@@ -1,0 +1,29 @@
+{
+  description = "tpd-linux GPU drivers: Venus (Vulkan on the Mac GPU) and Zink (OpenGL on Venus)";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs =
+    { nixpkgs, ... }:
+    let
+      pkgs = nixpkgs.legacyPackages.aarch64-linux;
+    in
+    {
+      # Linked to /run/opengl-driver, where Nix-built apps look for their GPU drivers. Only what
+      # the VM's virtio-gpu can run, so the one Mesa build that is not in the binary cache stays
+      # small.
+      packages.aarch64-linux.default =
+        (pkgs.mesa.override {
+          galliumDrivers = [ "zink" ];
+          vulkanDrivers = [ "virtio" ];
+          vulkanLayers = [ ];
+        }).overrideAttrs
+          (old: {
+            patches = old.patches ++ [ ./mesa-venus-blob-alignment.patch ];
+            # VA (video) needs a hardware or virgl driver this build leaves out. Meson keeps the
+            # last value of an option. OpenCL and the CLC tools stay: nixpkgs' install scripts
+            # expect their outputs, and they are only built, not installed into the profile.
+            mesonFlags = old.mesonFlags ++ [ "-Dgallium-va=disabled" ];
+          });
+    };
+}
