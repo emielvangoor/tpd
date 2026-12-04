@@ -40,7 +40,6 @@ struct VMBundle {
     var machineIdentifier: URL { url.appendingPathComponent("machine-id.bin") }
     var auxiliaryStorage: URL { url.appendingPathComponent("aux.img") }
     var disk: URL { url.appendingPathComponent("disk.img") }
-    var consoleLog: URL { url.appendingPathComponent("console.log") }
     var controlSocket: URL { url.appendingPathComponent("control.sock") }
     var lockFile: URL { url.appendingPathComponent(".lock") }
 

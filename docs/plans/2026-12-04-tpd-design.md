@@ -122,8 +122,11 @@ Devices: `VZMacOSVirtualMachine`; `VZMacGraphicsDeviceConfiguration` (guest Meta
 IOMFB display); `VZMacKeyboardConfiguration` + `VZMacTrackpadConfiguration` (guest HID through
 `AppleVirtualPlatformHIDBridge`); `VZVirtioSocketDevice` for control (guest AF_VSOCK; blocking
 I/O and frames of at most 64 KiB because of a macOS 26 guest bug past ~5 MiB on non-blocking
-writes); a virtio console captured to `console.log`; the read-only share `~/.tpd/share`
-automounted at `/Volumes/My Shared Files`.
+writes); the read-only share `~/.tpd/share` automounted at `/Volumes/My Shared Files`.
+
+No serial console: a macOS 27.2 guest writes nothing to a `VZVirtioConsoleDevice` serial port,
+even with `boot-args="-v serial=3"`. Crash diagnosis goes through the guest disk instead: panic
+reports and `log show` survive a reboot and are read with `tpdvm exec`.
 
 Budget: at most two macOS guests run at once, so one test guest plus one spare. macOS guests
 have no nested virtualization, so libkrun runs on the host and waypipe reaches the guest's tpd
@@ -133,7 +136,7 @@ over the network. Prior art to read: Tart `Sources/tart/VM.swift` and `Platform/
 
 | # | Milestone | Proves |
 |---|---|---|
-| M0 | `tpdvm` boots a golden guest: SIP off, SSH, vsock round trip, serial log, clone reset | harness |
+| M0 | `tpdvm` boots a golden guest: SIP off, SSH, vsock exec, clone reset | harness |
 | P | Probes in the guest with WindowServer + loginwindow disabled (below) | the takeover premises |
 | M1 | tpd `nested` on host: a terminal running, dwindle tiling, workspaces, keybinds | Wayland core + layout |
 | M2 | tpd as LaunchDaemon in the guest, `iomfb` backend, headless Metal, greeter login into `user/<uid>` | takeover from boot |

@@ -15,7 +15,7 @@ if ! launchctl print system/com.openssh.sshd >/dev/null 2>&1; then
     launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist
 fi
 
-# Verbose boot, so kernel and launchd output reaches the console during takeover experiments.
+# Verbose boot: kernel and launchd output on the VM display during takeover experiments.
 nvram boot-args="-v"
 
 echo "provisioned: $(sw_vers -productVersion) ($(sw_vers -buildVersion)), SIP disabled, sshd on, boot-args=-v"

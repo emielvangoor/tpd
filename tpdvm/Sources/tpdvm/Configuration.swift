@@ -4,7 +4,7 @@ import Virtualization
 extension VMBundle {
     /// The full machine: used for installation and for every boot, so the guest always sees the
     /// same hardware.
-    func makeConfiguration(console: FileHandle?) throws -> VZVirtualMachineConfiguration {
+    func makeConfiguration() throws -> VZVirtualMachineConfiguration {
         let settings = try loadConfig()
 
         guard let hardwareModel = VZMacHardwareModel(dataRepresentation: try Data(contentsOf: hardwareModel)) else {
@@ -49,11 +49,6 @@ extension VMBundle {
         configuration.pointingDevices = [VZMacTrackpadConfiguration(), VZUSBScreenCoordinatePointingDeviceConfiguration()]
         configuration.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         configuration.directorySharingDevices = [share]
-        if let console {
-            let serial = VZVirtioConsoleDeviceSerialPortConfiguration()
-            serial.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: nil, fileHandleForWriting: console)
-            configuration.serialPorts = [serial]
-        }
         try configuration.validate()
         return configuration
     }

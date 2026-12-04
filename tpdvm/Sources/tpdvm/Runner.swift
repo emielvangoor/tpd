@@ -26,9 +26,7 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
     /// Never returns: the process exits when the VM stops.
     func run() throws -> Never {
         try FileManager.default.createDirectory(at: Paths.share, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: bundle.consoleLog.path, contents: nil)
-        let console = try FileHandle(forWritingTo: bundle.consoleLog)
-        machine = VZVirtualMachine(configuration: try bundle.makeConfiguration(console: console))
+        machine = VZVirtualMachine(configuration: try bundle.makeConfiguration())
         machine.delegate = self
 
         let app = NSApplication.shared
@@ -44,7 +42,7 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
                 fputs("tpdvm: start failed: \(error)\n", stderr)
                 finish(1)
             }
-            print("'\(bundle.name)' running\(recovery ? " in recovery" : ""); console: \(bundle.consoleLog.path)")
+            print("'\(bundle.name)' running\(recovery ? " in recovery" : "")")
         }
         app.run()
         fatalError("NSApplication.run returned")

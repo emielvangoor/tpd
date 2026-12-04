@@ -120,7 +120,7 @@ enum Installer {
                 macAddress: VZMACAddress.randomLocallyAdministered().string
             ))
 
-            let machine = VZVirtualMachine(configuration: try bundle.makeConfiguration(console: nil))
+            let machine = VZVirtualMachine(configuration: try bundle.makeConfiguration())
             let installer = VZMacOSInstaller(virtualMachine: machine, restoringFromImageAt: ipsw)
             let progress = ProgressPrinter("install")
             let observation = installer.progress.observe(\.fractionCompleted, options: [.new]) { value, _ in

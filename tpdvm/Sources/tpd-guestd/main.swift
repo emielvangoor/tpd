@@ -10,6 +10,9 @@ func fail(_ op: String) -> Never {
     exit(1)
 }
 
+// launchd points stdout at /var/log/tpd-guestd.log; line-buffer it so lines appear immediately.
+setvbuf(stdout, nil, _IOLBF, 0)
+
 let listener = socket(AF_VSOCK, SOCK_STREAM, 0)
 if listener < 0 { fail("socket(AF_VSOCK)") }
 
