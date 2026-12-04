@@ -1,0 +1,295 @@
+Venus on a driver without DRM modifiers or dma-buf (KosmicKrisp), as the guest sees it:
+- An emulated dma-buf image asks for and is made with MTLHEAP handles, as its memory is
+  exported, instead of MTLTEXTURE, which KosmicKrisp refuses for images: a guest asking for an
+  exportable image (Zink, for EGL_MESA_image_dma_buf_export) was told FORMAT_NOT_SUPPORTED.
+- The emulated LINEAR modifier has the driver's linear tiling features (plus COLOR_ATTACHMENT where
+  linear images are granted it), not a fixed sampled/colour set: without TRANSFER_SRC/DST a
+  waypipe server could not import the guest's dma-bufs.
+- A Metal heap or IOSurface resource can be attached to another context: the render protocol
+  imported only fds, so a buffer one guest context made (GBM) was unknown to another (EGL), and
+  nested Hyprland could not render into its own buffers. The in-process render server takes
+  the storage by pointer and retains it for the importing context.
+Applies after the OmacVM patches.
+
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -29,9 +29,9 @@
+       /* strip out dmabuf */
+       if ((ext_create_info->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) != 0) {
+          ext_create_info->handleTypes &= ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+-         /* add in supported handles */
++         /* add in supported handles: the memory is exported as a Metal heap */
+          if (dev->physical_device->is_metal_export_supported) {
+-            ext_create_info->handleTypes |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT;
++            ext_create_info->handleTypes |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT;
+          }
+       }
+    }
+@@ -139,8 +139,7 @@
+    }
+ 
+    /* The driver's answer for this description. A new question: the external memory and
+-    * format list structs of the create info stay out (KosmicKrisp's query refuses
+-    * MTLTEXTURE handles, which every window buffer has). LINEAR asks the same as the
++    * format list structs of the create info stay out. LINEAR asks the same as the
+     * emulated LINEAR modifier's query (virgl-venus-linear-modifier-usage.patch). */
+    const bool linear = info->tiling == VK_IMAGE_TILING_LINEAR;
+    VkImageStencilUsageCreateInfo stencil_q = {
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -820,19 +820,29 @@
+    return flags & ~VK_IMAGE_CREATE_DISJOINT_BIT;
+ }
+ 
++/* The emulated LINEAR modifier is a LINEAR image: it has what the driver's linear tiling has,
++ * plus COLOR_ATTACHMENT where linear images are granted it (vkr_physical_device_linear_usage).
++ * A format without linear tiling has no modifier. */
+ static void
+-vkr_physical_device_emulate_drm_props(VkDrmFormatModifierPropertiesListEXT *drm_props_list)
++vkr_physical_device_emulate_drm_props(struct vkr_physical_device *physical_dev,
++                                      VkFormat format,
++                                      VkDrmFormatModifierPropertiesListEXT *drm_props_list)
+ {
+-    drm_props_list->drmFormatModifierCount = 1;
+-    if (drm_props_list->pDrmFormatModifierProperties) {
++   VkFormatProperties props = { 0 };
++   physical_dev->proc_table.GetPhysicalDeviceFormatProperties(
++      physical_dev->base.handle.physical_device, format, &props);
++   VkFormatFeatureFlags features = props.linearTilingFeatures;
++   if (props.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)
++      features |= VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
++
++   drm_props_list->drmFormatModifierCount = features ? 1 : 0;
++   if (features && drm_props_list->pDrmFormatModifierProperties) {
+       drm_props_list->pDrmFormatModifierProperties[0] = (VkDrmFormatModifierPropertiesEXT){
+          .drmFormatModifier = DRM_FORMAT_MOD_LINEAR,
+          .drmFormatModifierPlaneCount = 1,
+-         .drmFormatModifierTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+-                                            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+-                                            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT,
++         .drmFormatModifierTilingFeatures = features,
+       };
+-    };
++   }
+ }
+ 
+ static void
+@@ -1316,7 +1326,7 @@
+       VkDrmFormatModifierPropertiesListEXT* drm_props_list =
+          vkr_find_struct(args->pFormatProperties, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT);
+       if (drm_props_list) {
+-         vkr_physical_device_emulate_drm_props(drm_props_list);
++         vkr_physical_device_emulate_drm_props(physical_dev, args->format, drm_props_list);
+       }
+    }
+ }
+@@ -1354,18 +1364,15 @@
+       }
+    }
+ 
+-   /* emulate handle for dmabuf */
++   /* emulate handle for dmabuf: an image's memory is exported as a Metal heap
++    * (vkr_device_memory.c), and KosmicKrisp's query refuses MTLTEXTURE */
+    if (physical_dev->is_dma_buf_emulated && physical_dev->is_metal_export_supported) {
+       VkPhysicalDeviceExternalImageFormatInfo *info =
+          vkr_find_struct(args->pImageFormatInfo, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO);
+       if (info && info->handleType & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) {
+          info->handleType &= ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+-         info->handleType |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT;
++         info->handleType |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT;
+       }
+-      if (info && info->handleType & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) {
+-         info->handleType &= ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+-         info->handleType |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT;
+-      }
+    }
+ 
+    if (!vkr_physical_device_image_kind_ok(physical_dev, args->pImageFormatInfo->type,
+@@ -1411,12 +1418,12 @@
+       VkExternalImageFormatProperties *img_props = vkr_find_struct(
+          args->pImageFormatProperties->pNext, VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES);
+       VkExternalMemoryProperties *props = &img_props->externalMemoryProperties;
+-      if (img_props && (props->exportFromImportedHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT)) {
+-         props->exportFromImportedHandleTypes &= ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT;
++      if (img_props && (props->exportFromImportedHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT)) {
++         props->exportFromImportedHandleTypes &= ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT;
+          props->exportFromImportedHandleTypes |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+       }
+-      if (img_props && (props->compatibleHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT)) {
+-         props->compatibleHandleTypes &= ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT;
++      if (img_props && (props->compatibleHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT)) {
++         props->compatibleHandleTypes &= ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLHEAP_BIT_EXT;
+          props->compatibleHandleTypes |= VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+       }
+    }
+@@ -1426,7 +1433,8 @@
+       VkDrmFormatModifierPropertiesListEXT* drm_props_list =
+          vkr_find_struct(args->pImageFormatProperties, VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT);
+       if (drm_props_list) {
+-         vkr_physical_device_emulate_drm_props(drm_props_list);
++         vkr_physical_device_emulate_drm_props(physical_dev, args->pImageFormatInfo->format,
++                                               drm_props_list);
+       }
+    }
+ }
+--- a/server/render_protocol.h
++++ b/server/render_protocol.h
+@@ -169,7 +169,9 @@
+    uint32_t res_id;
+    enum virgl_resource_fd_type fd_type;
+    uint64_t size;
+-   /* followed by 1 fd */
++   /* tpd: when fd_type is VIRGL_RESOURCE_METAL_HEAP or VIRGL_RESOURCE_IOSURFACE (in-process
++    * server only), the storage; otherwise followed by 1 fd */
++   void *res_ptr;
+ };
+ 
+ /* Free a blob resource from the context
+--- a/server/render_context.c
++++ b/server/render_context.c
+@@ -86,15 +86,26 @@
+                                         const int *fds,
+                                         int fd_count)
+ {
++   const struct render_context_op_import_resource_request *req =
++      &request->import_resource;
++
++   /* tpd: Metal storage arrives by pointer, which means something only in this process */
++   if (req->fd_type == VIRGL_RESOURCE_METAL_HEAP || req->fd_type == VIRGL_RESOURCE_IOSURFACE) {
++      if (fd_count != 0 || !ctx->in_process || !req->res_ptr) {
++         render_log("cannot attach Metal resource %d here", req->res_id);
++         return false;
++      }
++      return render_state_import_resource(ctx->ctx_id, req->res_id, req->fd_type, -1,
++                                          req->res_ptr, req->size);
++   }
++
+    if (fd_count != 1) {
+       render_log("failed to attach resource with fd_count %d", fd_count);
+       return false;
+    }
+ 
+    /* classic 3d resource with valid size reuses the blob import path here */
+-   const struct render_context_op_import_resource_request *req =
+-      &request->import_resource;
+-   return render_state_import_resource(ctx->ctx_id, req->res_id, req->fd_type, fds[0],
++   return render_state_import_resource(ctx->ctx_id, req->res_id, req->fd_type, fds[0], NULL,
+                                        req->size);
+ }
+ 
+--- a/server/render_state.c
++++ b/server/render_state.c
+@@ -241,10 +241,11 @@
+                              uint32_t res_id,
+                              enum virgl_resource_fd_type fd_type,
+                              int fd,
++                             void *res_ptr,
+                              uint64_t size)
+ {
+    SCOPE_LOCK_RENDERER();
+-   return vkr_renderer_import_resource(ctx_id, res_id, fd_type, fd, size);
++   return vkr_renderer_import_resource(ctx_id, res_id, fd_type, fd, res_ptr, size);
+ }
+ 
+ void
+--- a/server/render_state.h
++++ b/server/render_state.h
+@@ -50,6 +50,7 @@
+                              uint32_t res_id,
+                              enum virgl_resource_fd_type fd_type,
+                              int fd,
++                             void *res_ptr,
+                              uint64_t size);
+ 
+ void
+--- a/src/venus/vkr_renderer.c
++++ b/src/venus/vkr_renderer.c
+@@ -228,20 +228,23 @@
+                              uint32_t res_id,
+                              enum virgl_resource_fd_type fd_type,
+                              int fd,
++                             void *res_ptr,
+                              uint64_t size)
+ {
+    TRACE_FUNC();
+ 
+    assert(res_id);
+-   assert(fd_type == VIRGL_RESOURCE_FD_DMABUF || fd_type == VIRGL_RESOURCE_FD_OPAQUE);
+-   assert(fd >= 0);
++   assert(((fd_type == VIRGL_RESOURCE_FD_DMABUF || fd_type == VIRGL_RESOURCE_FD_OPAQUE) &&
++           fd >= 0) ||
++          ((fd_type == VIRGL_RESOURCE_METAL_HEAP || fd_type == VIRGL_RESOURCE_IOSURFACE) &&
++           res_ptr));
+    assert(size);
+ 
+    struct vkr_context *ctx = vkr_renderer_lookup_context(ctx_id);
+    if (!ctx)
+       return false;
+ 
+-   return vkr_context_import_resource(ctx, res_id, fd_type, fd, size);
++   return vkr_context_import_resource(ctx, res_id, fd_type, fd, res_ptr, size);
+ }
+ 
+ void
+--- a/src/venus/vkr_renderer.h
++++ b/src/venus/vkr_renderer.h
+@@ -71,6 +71,7 @@
+                              uint32_t res_id,
+                              enum virgl_resource_fd_type fd_type,
+                              int fd,
++                             void *res_ptr,
+                              uint64_t size);
+ 
+ void
+--- a/src/venus/vkr_context.c
++++ b/src/venus/vkr_context.c
+@@ -510,10 +510,14 @@
+                             uint32_t res_id,
+                             enum virgl_resource_fd_type fd_type,
+                             int fd,
++                            void *res_ptr,
+                             uint64_t size)
+ {
+    if (fd_type == VIRGL_RESOURCE_FD_SHM)
+       return vkr_context_import_resource_from_shm(ctx, res_id, size, fd);
++   /* tpd: another context's Metal storage, retained for this one */
++   if (fd_type == VIRGL_RESOURCE_METAL_HEAP || fd_type == VIRGL_RESOURCE_IOSURFACE)
++      return vkr_context_import_resource_metal(ctx, res_id, size, fd_type, res_ptr);
+ 
+    return vkr_context_import_resource_internal(ctx, res_id, size, fd_type, fd, NULL);
+ }
+--- a/src/venus/vkr_context.h
++++ b/src/venus/vkr_context.h
+@@ -227,6 +227,7 @@
+                             uint32_t res_id,
+                             enum virgl_resource_fd_type fd_type,
+                             int fd,
++                            void *res_ptr,
+                             uint64_t size);
+ 
+ void
+--- a/src/proxy/proxy_context.c
++++ b/src/proxy/proxy_context.c
+@@ -494,6 +494,22 @@
+    if (proxy_context_resource_find(ctx, res_id))
+       return;
+ 
++   /* tpd: Metal storage goes by pointer to the in-process render server, which retains it
++    * for the importing context (render_context_dispatch_import_resource) */
++   if (res->fd_type == VIRGL_RESOURCE_METAL_HEAP || res->fd_type == VIRGL_RESOURCE_IOSURFACE) {
++      const struct render_context_op_import_resource_request req = {
++         .header.op = RENDER_CONTEXT_OP_IMPORT_RESOURCE,
++         .res_id = res_id,
++         .fd_type = res->fd_type,
++         .size = res->map_size,
++         .res_ptr = res->fd_type == VIRGL_RESOURCE_METAL_HEAP ? res->metal_heap : res->iosurface,
++      };
++      if (!proxy_socket_send_request(&ctx->socket, &req, sizeof(req)))
++         proxy_log("failed to attach res %d", res_id);
++      proxy_context_resource_add(ctx, res_id);
++      return;
++   }
++
+    /* The current render protocol only supports importing dma-buf, shm or pipe resource
+     * that can be exported to dma-buf. A protocol change is needed when there exists use
+     * case for importing external Vulkan opaque resource.
