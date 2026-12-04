@@ -15,4 +15,4 @@ test:
 # "/Volumes/My Shared Files".
 stage: build
 	mkdir -p $(SHARE)
-	cp $(BIN)/tpd-guestd guest/install-guestd.sh guest/dev.tpd.guestd.plist guest/provision.sh $(SHARE)/
+	cp $(BIN)/tpd-guestd $(BIN)/probe-iomfb guest/install-guestd.sh guest/dev.tpd.guestd.plist guest/provision.sh $(SHARE)/

@@ -56,8 +56,10 @@ identical everywhere.
 | Backend | Output | Input | Used in |
 |---|---|---|---|
 | `nested` | window on the host macOS desktop | window events | host, fast iteration |
-| `iomfb` | IOMobileFramebuffer page flips (`SwapBegin`/`SwapSetLayer`/`SwapEnd` via `dlopen`ed framework wrappers), vsync notifications | IOHIDManager (seized) + MultitouchSupport, xkbcommon | real hardware and the VM guest (`AppleParavirtDisplay` is an IOMFB subclass) |
-| `stream` | headless Metal to IOSurface, frames over vsock to a host viewer | events from the viewer | VM guest, only if probe P1 shows guest IOMFB is unusable |
+| `iomfb` | IOMobileFramebuffer page flips (`IOMobileFramebufferOpen` on the `IOMobileFramebuffer` service, then `SwapBegin`/`SwapSetLayer`/`SwapEnd` via the `dlopen`ed framework), vsync notifications | IOHIDManager (seized) + MultitouchSupport, xkbcommon | real hardware and the VM guest (`AppleParavirtDisplay` is an IOMFB subclass; proven by P1) |
+
+P1 settled the guest display path: `iomfb` works in the VM, so there is no `stream` backend and
+no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 
 ### Rendering and buffers
 
@@ -151,7 +153,7 @@ Each probe is a small root LaunchDaemon in a fresh clone, so its result decides 
 
 | Probe | Does | Decides |
 |---|---|---|
-| P1 | `dlopen` IOMobileFramebuffer, `GetMainDisplay`, swap a filled BGRA IOSurface; second route: the private CoreDisplay/SkyLight/`CAWindowServer` functions Wawona's `framebufferd` uses (`iLand/docs/mode-b/baremetal-display-spi-25F80.md`) | `iomfb` in the guest vs `CAWindowServer` route vs the `stream` backend |
+| P1 ✅ | open the IOMobileFramebuffer service, swap a BGRA IOSurface onto layer 0 (`probe-iomfb`) | `iomfb` in the guest: works with and without WindowServer, no entitlement, no root needed |
 | P2 | `MTLCopyAllDevices`, one render pass into an IOSurface; on failure read `iokit-open-user-client` sandbox denies | renderer in tpd vs in a user-session job |
 | P3 | boot with WindowServer disabled and run 10 minutes; cover the kernel watchdog from boot (tpd checks in as the WindowServer job, or `iowatchdog-tools` Path B armed before WindowServer would start); then reboot with WindowServer re-enabled and confirm Aqua returns cleanly | watchdog strategy and safe enable/disable |
 | P4 | IOHIDManager seize of the guest keyboard/trackpad with a pre-seeded ListenEvent grant | guest input path |
