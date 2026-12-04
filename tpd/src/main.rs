@@ -6,18 +6,17 @@ mod handlers;
 mod input;
 mod iomfb;
 mod layout;
+mod login;
 mod renderer;
 mod state;
 mod workspace_protocol;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use smithay::reexports::calloop::channel::Event;
 use smithay::reexports::calloop::generic::Generic;
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
 use smithay::reexports::wayland_server::Display;
 use smithay::wayland::socket::ListeningSocketSource;
@@ -61,7 +60,7 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).init();
     ensure_runtime_dir()?;
     ensure_xkb_root()?;
-    // Spawned programs are never waited for; let the kernel reap them.
+    // Spawned programs (greeter, session helper) are never waited for; let the kernel reap them.
     unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
     let (config, config_path) = Config::load()?;
     info!(
@@ -76,7 +75,7 @@ fn main() -> Result<()> {
     );
     let renderer = Renderer::new(&framebuffer)?;
 
-    let mut event_loop: EventLoop<Tpd> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<'static, Tpd> = EventLoop::try_new()?;
     let display: Display<Tpd> = Display::new()?;
     let socket = ListeningSocketSource::new_auto()?;
     let socket_name = socket.socket_name().to_string_lossy().into_owned();
@@ -86,7 +85,7 @@ fn main() -> Result<()> {
     );
     let mut tpd = Tpd::new(
         display.handle(),
-        event_loop.get_signal(),
+        event_loop.handle(),
         socket_name,
         config,
         framebuffer,
@@ -115,27 +114,13 @@ fn main() -> Result<()> {
             }
         })
         .map_err(|e| e.error)?;
-    // Frame clock: the output's refresh period. IOMFB vsync notifications are enabled without
-    // error on the paravirtual display but never delivered there (docs/milestones/m3.md).
-    let refresh_mhz = tpd
-        .output
-        .current_mode()
-        .expect("output mode is set at startup")
-        .refresh;
-    let frame = Duration::from_micros(1_000_000_000 / refresh_mhz as u64);
-    handle
-        .insert_source(Timer::immediate(), move |_, _, tpd| {
-            if let Err(error) = tpd.tick() {
-                warn!("frame failed: {error:#}");
-            }
-            TimeoutAction::ToDuration(frame)
-        })
-        .map_err(|e| e.error)?;
-
-    for command in tpd.config.autostart.clone() {
-        tpd.spawn(&command);
-    }
+    // Frames are drawn on demand, paced to the output's refresh period (IOMFB vsync notifications
+    // are enabled without error on the paravirtual display but never delivered there).
+    // Nobody is logged in yet: the login screen comes first, the session's programs after it.
+    tpd.start_greeter();
+    tpd.schedule_frame();
     event_loop.run(None, &mut tpd, |tpd| {
+        tpd.schedule_frame();
         if let Err(error) = tpd.display.flush_clients() {
             warn!("flush_clients: {error}");
         }

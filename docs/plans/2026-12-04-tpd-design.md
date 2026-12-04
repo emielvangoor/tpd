@@ -9,9 +9,13 @@ bar, loginwindow or WindowServer pixel is ever drawn) and runs Linux application
 - **Display server and compositor are ours and native**: tpd runs directly on macOS, owns the
   panel (IOMFB), the GPU (Metal) and input. No VM is involved in anything you see.
 - **Linux applications run in one headless Linux VM**: no desktop of its own; each app's window
-  is forwarded over Wayland and appears in tpd as an ordinary native window. The VM's overhead
-  (memory, GPU through Venus) is accepted in exchange for running any Linux app unchanged; this is
-  the ChromeOS/Crostini model.
+  is forwarded over Wayland and appears in tpd as an ordinary native window (the ChromeOS/Crostini
+  model).
+- **No performance hit, ever.** Nothing tpd adds may cost CPU, GPU, memory bandwidth, latency or
+  battery that the same work costs natively: an idle desktop wakes nothing, frames are drawn only
+  when something changed, and the Linux lane must reach native-equivalent rendering and display
+  paths (GPU through Venus, zero-copy buffers) rather than accept the VM's overhead. Where the
+  current implementation still pays a cost, it is listed as a gap to close, not a trade-off.
 - **Hyprland is not a goal.** tpd provides the tiling experience itself; porting Hyprland is a
   possible extra, not on the plan.
 - **Reuse Linux programs wherever possible.** The shell (bar, launcher, notifications,
@@ -92,7 +96,10 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 
 ### Session and boot
 
-- Machine policy: Reduced Security boot policy, SIP disabled.
+- Machine policy: Reduced Security boot policy, SIP disabled, boot-arg
+  `amfi_get_out_of_my_way=1` (P5: the console user can only be written by a process with
+  loginwindow's configd entitlement, which AMFI refuses an ad-hoc signature otherwise).
+  `tpdvm/guest/takeover.sh on|off` sets and reverts the whole policy.
 - `com.apple.WindowServer` and `com.apple.loginwindow` disabled with `launchctl disable system/…`
   (state persists on the data volume); tpd installed as a LaunchDaemon. P3: with the sticky
   disable WindowServer never starts (it is launched on demand through its Mach services, not at
@@ -104,11 +111,14 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 - WindowServer-hosted services tpd must provide: without WindowServer the guest busy-loops
   (`AppleVirtualPlatformHIDBridge` ~190% CPU retrying `com.apple.iohideventsystem`, launchd ~87%,
   `audiomxd` ~74%, `configd` ~49%). Hosting the HID event system belongs to M2/P4.
-- Greeter is a Wayland client; tpd authenticates through `/etc/pam.d/tpd` (Apple's sshd stack:
-  `pam_opendirectory`, `pam_launchd`), which creates `user/<uid>`. There is no `gui/<uid>`
-  domain: that one is created only by loginwindow.
-- In the user session tpd unlocks the login keychain (`SecKeychainUnlock` with the PAM
-  password), sets `WAYLAND_DISPLAY` and starts the shell.
+- Login is greetd-shaped (P5, `docs/probes/p5-session.md`): tpd serves greetd's IPC protocol to a
+  greeter running as `nobody` (`tpd-greeter`, or any greetd greeter) and runs `tpd-session`, a
+  root helper: PAM through `/etc/pam.d/tpd` (Apple's sshd stack: `pam_opendirectory`,
+  `pam_launchd`), a new audit session, the `user/<uid>` launchd domain (session type
+  Background), the console user published to configd, Aqua-only Apple agents that system daemons
+  need loaded as Background agents, then an exec'd agent as the user that unlocks (or on the
+  first login creates) the login keychain and runs every program tpd starts. There is no
+  `gui/<uid>` domain: that one is created only by loginwindow.
 - TCC grants (ListenEvent for tpd, and grants apps need) are pre-seeded in the golden image;
   without a GUI session TCC denies silently instead of prompting.
 - Authorization prompts: tpd later provides the SecurityAgent service with a Wayland UI.
@@ -135,6 +145,19 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
    gate patched. Toolchain recipes from Wawona's `wwn-toolchain`.
 4. **macOS apps (bonus)**: a WindowServer kept alive but parked, or a headless one rendering into
    CGVirtualDisplay displays, captured as IOSurfaces and composited by tpd.
+
+### Open performance gaps
+
+Against the no-performance-hit rule, measured or known as of M5:
+
+- Linux apps render in software (llvmpipe) into shm buffers that waypipe copies to tpd: GPU
+  through Venus to MoltenVK and zero-copy buffers (rutabaga cross-domain, IOSurface import)
+  are required.
+- Development only: tpd in a macOS guest reaches the host's Linux VM through TCP relays; on one
+  Mac (M6) the vsock sockets connect directly.
+
+Closed: frames are drawn on demand (tpd idles at 0.0% CPU); the console session (login screen
+and user) stops the audiomxd/launchd/configd retry loops (~110% CPU before).
 
 ## Development harness: `tpdvm`
 
@@ -178,7 +201,7 @@ over the network. Prior art to read: Tart `Sources/tart/VM.swift` and `Platform/
 | M2 ✅ | Input: keyboard and pointer into tpd and its clients (`docs/milestones/m2.md`) | input path (P4) |
 | M3 ✅ | Usable session: tiling, workspaces, keybinds; the bar, launcher, notifications and terminal are waybar, fuzzel, mako and foot (`docs/milestones/m3.md`) | the desktop |
 | M4 ✅ | Linux VM lane: headless libkrun VM, Firefox from the VM as a tpd window via waypipe. During development libkrun runs on the host (macOS guests have no nested virtualization) and waypipe reaches the guest's tpd over the network (`docs/milestones/m4.md`) | Linux apps |
-| M5 | Boot straight into tpd: LaunchDaemon, WindowServer/loginwindow removed, greeter login into `user/<uid>` | takeover from boot (P3, P5) |
+| M5 ✅ | Boot straight into tpd: LaunchDaemon, WindowServer/loginwindow removed, greeter login into `user/<uid>` (`docs/milestones/m5.md`) | takeover from boot (P3, P5) |
 | M6 | Real hardware: `iomfb` + IOHID on a dedicated Mac: modes, hotplug, brightness, sleep | bare metal |
 | M7 | Mac app bridge | bonus |
 
@@ -192,7 +215,7 @@ Each probe is a small root LaunchDaemon in a fresh clone, so its result decides 
 | P2 ✅ | Metal render into IOSurface-backed textures from a launchd job, presented via IOMFB (`probe-metal`) | renderer in tpd: works as a daemon and as a user, with and without WindowServer; swaps need vsync pacing |
 | P3 ✅ (guest) | boot without WindowServer 10+ minutes, both a non-sticky boot-time `bootout` and the sticky `launchctl disable`; re-enable and reboot | sticky disable: WindowServer never starts, no panic in 10 min, Aqua returns cleanly; non-sticky: stable, but WindowServer starts briefly first. No watchdog panic in the guest; the guest busy-loops without `com.apple.iohideventsystem` (P4). Results: `docs/probes/p3-no-windowserver.md` |
 | P4 ✅ | input without WindowServer (`docs/probes/p4-input.md`) | IOHIDManager from tpd's own launchd job with a seeded ListenEvent grant; USB keyboard/pointer in the VM (the Mac keyboard/trackpad bridge needs WindowServer's `com.apple.iohideventsystem`) |
-| P5 | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock | session bootstrap |
+| P5 ✅ | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock (`docs/probes/p5-session.md`) | session bootstrap: works; the console user needs `amfi_get_out_of_my_way=1`, and Aqua-only agents daemons depend on are loaded as Background agents |
 | P6 | on real hardware (a macOS guest cannot nest a VM): start a libkrun Linux VM from a process with WindowServer gone and forward one Wayland client over waypipe | Linux VM lane works without WindowServer |
 
 ## Prior art

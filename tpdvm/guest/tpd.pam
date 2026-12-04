@@ -1,0 +1,8 @@
+# tpd: login on the console through tpd's greeter (installed as /etc/pam.d/tpd).
+# Apple's sshd stack without the remote-login extras: Open Directory checks the password and
+# the account, pam_launchd attaches the session to the user's launchd domain (user/<uid>).
+auth       required       pam_opendirectory.so
+account    required       pam_nologin.so
+account    required       pam_opendirectory.so
+password   required       pam_opendirectory.so
+session    required       pam_launchd.so

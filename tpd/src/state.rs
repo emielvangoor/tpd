@@ -2,7 +2,6 @@
 //! is drawn every frame. Protocol handlers live in `handlers.rs`.
 
 use std::collections::{HashMap, HashSet};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -16,7 +15,8 @@ use smithay::input::pointer::{
 };
 use smithay::input::{Seat, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
-use smithay::reexports::calloop::LoopSignal;
+use smithay::reexports::calloop::LoopHandle;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_shm;
@@ -41,6 +41,7 @@ use crate::config::Config;
 use crate::input::InputEvent;
 use crate::iomfb::Framebuffer;
 use crate::layout::{self, Direction, Layout};
+use crate::login::Login;
 use crate::renderer::{Placement, Renderer, Texture};
 use crate::workspace_protocol::WorkspaceProtocol;
 
@@ -91,7 +92,7 @@ enum Action {
     Swap(Direction),
     ToggleLayout,
     Fullscreen,
-    Quit,
+    Logout,
 }
 
 struct SurfaceTexture {
@@ -110,9 +111,9 @@ struct Draw {
 
 pub struct Tpd {
     pub display: DisplayHandle,
-    pub loop_signal: LoopSignal,
     pub socket_name: String,
     pub config: Config,
+    pub login: Login,
 
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -155,12 +156,17 @@ pub struct Tpd {
     cursor: Texture,
     pub needs_redraw: bool,
     started: Instant,
+    handle: LoopHandle<'static, Tpd>,
+    /// One output refresh: frames are paced to it, and only drawn when something changed.
+    frame_period: Duration,
+    frame_scheduled: bool,
+    last_frame: Instant,
 }
 
 impl Tpd {
     pub fn new(
         display: DisplayHandle,
-        loop_signal: LoopSignal,
+        handle: LoopHandle<'static, Tpd>,
         socket_name: String,
         config: Config,
         framebuffer: Framebuffer,
@@ -225,7 +231,11 @@ impl Tpd {
             pointer,
             output,
             display,
-            loop_signal,
+            login: Login::new(handle.clone())?,
+            handle,
+            frame_period: Duration::from_micros(1_000_000_000 / mode.refresh as u64),
+            frame_scheduled: false,
+            last_frame: Instant::now(),
             socket_name,
             config,
             framebuffer,
@@ -257,21 +267,6 @@ impl Tpd {
 
     pub fn workspace(&self) -> &Workspace {
         &self.workspaces[self.active]
-    }
-
-    /// Starts `command` with `/bin/sh -c` in tpd's Wayland session.
-    pub fn spawn(&self, command: &str) {
-        info!("spawn: {command}");
-        let result = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(command)
-            .env("WAYLAND_DISPLAY", &self.socket_name)
-            .env("XDG_SESSION_TYPE", "wayland")
-            .stdin(Stdio::null())
-            .spawn();
-        if let Err(error) = result {
-            warn!("spawn {command:?}: {error}");
-        }
     }
 
     // MARK: layout
@@ -653,7 +648,7 @@ impl Tpd {
             (keysyms::KEY_q, false) => Action::Close,
             (keysyms::KEY_m, false) => Action::ToggleLayout,
             (keysyms::KEY_f, false) => Action::Fullscreen,
-            (keysyms::KEY_e, true) => Action::Quit,
+            (keysyms::KEY_e, true) => Action::Logout,
             _ => return None,
         })
     }
@@ -713,7 +708,7 @@ impl Tpd {
                     self.toggle_fullscreen(&window);
                 }
             }
-            Action::Quit => self.loop_signal.stop(),
+            Action::Logout => self.logout(),
         }
     }
 
@@ -917,11 +912,32 @@ impl Tpd {
         self.framebuffer.present(surface)
     }
 
-    pub fn tick(&mut self) -> Result<()> {
-        if self.needs_redraw {
-            self.redraw()?;
-            self.needs_redraw = false;
+    /// Arms one frame at the next refresh boundary if something changed. Called after every
+    /// event-loop dispatch: an idle desktop wakes tpd zero times per second.
+    pub fn schedule_frame(&mut self) {
+        if self.frame_scheduled || !self.needs_redraw {
+            return;
         }
+        self.frame_scheduled = true;
+        let delay = (self.last_frame + self.frame_period).saturating_duration_since(Instant::now());
+        let result = self.handle.insert_source(Timer::from_duration(delay), |_, _, tpd| {
+            tpd.frame_scheduled = false;
+            tpd.last_frame = Instant::now();
+            if let Err(error) = tpd.tick() {
+                warn!("frame failed: {error:#}");
+            }
+            TimeoutAction::Drop
+        });
+        if let Err(error) = result {
+            warn!("frame timer: {}", error.error);
+            self.frame_scheduled = false;
+        }
+    }
+
+    fn tick(&mut self) -> Result<()> {
+        self.redraw()?;
+        self.needs_redraw = false;
+        // Clients that committed get their frame callback; idle ones are not woken.
         self.send_frames();
         self.popups.cleanup();
         self.textures

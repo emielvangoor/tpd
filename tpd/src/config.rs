@@ -5,6 +5,7 @@
 //! terminal = "foot"
 //! launcher = "fuzzel"
 //! autostart = ["waybar", "mako"]
+//! greeter = "/usr/local/bin/tpd-greeter"
 //! gaps = 8
 //!
 //! [keyboard]
@@ -25,8 +26,10 @@ pub struct Config {
     pub terminal: String,
     /// Started by Super+D.
     pub launcher: String,
-    /// Shell commands started once when tpd starts (bar, notification daemon, …).
+    /// Shell commands started in every new session (bar, notification daemon, …).
     pub autostart: Vec<String>,
+    /// The login screen: a greetd greeter, run as `nobody` while nobody is logged in.
+    pub greeter: String,
     /// Logical pixels between tiles and around the tiled area.
     pub gaps: i32,
     pub keyboard: Keyboard,
@@ -46,6 +49,7 @@ impl Default for Config {
             terminal: "foot".into(),
             launcher: "fuzzel".into(),
             autostart: Vec::new(),
+            greeter: "/usr/local/bin/tpd-greeter".into(),
             gaps: 8,
             keyboard: Keyboard::default(),
         }

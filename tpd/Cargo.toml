@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+greetd_ipc = { version = "0.10.3", features = ["sync-codec"] }
 libc = "0.2.191"
 objc2 = "0.6.5"
 objc2-core-foundation = "0.3.2"
@@ -12,6 +13,7 @@ objc2-foundation = "0.3.2"
 objc2-io-surface = "0.3.2"
 objc2-metal = { version = "0.3.2", features = ["objc2-io-surface"] }
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 smithay = { version = "0.7.0", default-features = false, features = ["wayland_frontend", "desktop"] }
 toml = "1.2.3"
 tracing = "0.1.44"

@@ -15,9 +15,11 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 
 install -d -m 755 /usr/local/bin /usr/local/share/tpd
-install -m 755 "$here/tpd" "$here/tpd-demo-client" "$here/tpd-linux" "$here/waypipe" /usr/local/bin/
+install -m 755 "$here/tpd" "$here/tpd-session" "$here/tpd-greeter" "$here/tpd-demo-client" "$here/tpd-linux" \
+    "$here/waypipe" /usr/local/bin/
 rm -rf /usr/local/share/tpd/xkb
 cp -R "$here/xkb" /usr/local/share/tpd/xkb
+install -m 644 "$here/tpd.pam" /etc/pam.d/tpd
 
 db="/Library/Application Support/com.apple.TCC/TCC.db"
 sqlite3 "$db" "delete from access where service = 'kTCCServiceListenEvent' and client = '/usr/local/bin/tpd';

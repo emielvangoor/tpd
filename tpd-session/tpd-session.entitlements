@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- configd lets only entitled processes (loginwindow, logind) write the console user, even
+	     root. AMFI accepts this on an ad-hoc signature only with amfi_get_out_of_my_way=1. -->
+	<key>com.apple.SystemConfiguration.SCDynamicStore-write-access</key>
+	<dict>
+		<key>keys</key>
+		<array>
+			<string>State:/Users/ConsoleUser</string>
+		</array>
+	</dict>
+</dict>
+</plist>

@@ -101,6 +101,7 @@ impl CompositorHandler for Tpd {
                 self.relayout();
             }
             self.refresh_focus();
+            self.needs_redraw = true;
             return;
         }
 
