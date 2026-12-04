@@ -1,0 +1,71 @@
+diff --git a/include/aquamarine/backend/Wayland.hpp b/include/aquamarine/backend/Wayland.hpp
+index 7e6636f..b085834 100644
+--- a/include/aquamarine/backend/Wayland.hpp
++++ b/include/aquamarine/backend/Wayland.hpp
+@@ -90,8 +90,9 @@ namespace Aquamarine {
+             Hyprutils::Memory::CSharedPointer<CCXdgSurface>  xdgSurface;
+             Hyprutils::Memory::CSharedPointer<CCXdgToplevel> xdgToplevel;
+             Hyprutils::Memory::CSharedPointer<CCWlCallback>  frameCallback;
+-            Hyprutils::Math::Vector2D                        surfaceSize;
+-            Hyprutils::Math::Vector2D                        pendingSize;
++            Hyprutils::Math::Vector2D                        surfaceSize; // logical, in the host's surface coordinates
++            Hyprutils::Math::Vector2D                        pendingSize; // logical, from xdg_toplevel.configure
++            int32_t                                          bufferScale = 1; // wl_surface.preferred_buffer_scale
+             bool                                             announced = false;
+         } waylandState;
+ 
+diff --git a/src/backend/Wayland.cpp b/src/backend/Wayland.cpp
+index 6af7b93..3121a59 100644
+--- a/src/backend/Wayland.cpp
++++ b/src/backend/Wayland.cpp
+@@ -522,6 +522,19 @@ Aquamarine::CWaylandOutput::CWaylandOutput(const std::string& name_, Hyprutils::
+         return;
+     }
+ 
++    // Render at the host's preferred scale: the mode is the configured (logical) size in
++    // pixels at that scale, and every commit declares the scale (see commitState).
++    waylandState.surface->setPreferredBufferScale([this](CCWlSurface* r, int32_t scale) {
++        backend->backend->log(AQ_LOG_DEBUG, std::format("Output {}: preferred buffer scale {}", name, scale));
++        if (scale == waylandState.bufferScale)
++            return;
++        waylandState.bufferScale = scale;
++        if (modes.empty())
++            return;
++        modes.front()->pixelSize = waylandState.pendingSize * scale;
++        applyConfigure();
++    });
++
+     waylandState.xdgSurface = makeShared<CCXdgSurface>(backend->waylandState.xdg->sendGetXdgSurface(waylandState.surface->resource()));
+ 
+     if (!waylandState.xdgSurface->resource()) {
+@@ -536,7 +549,7 @@ Aquamarine::CWaylandOutput::CWaylandOutput(const std::string& name_, Hyprutils::
+         // Retain the acknowledged size for consumers that attach their listeners later.
+         if (modes.empty())
+             modes.emplace_back(makeShared<SOutputMode>(SOutputMode{.refreshRate = 60000, .preferred = true}));
+-        modes.front()->pixelSize = waylandState.pendingSize;
++        modes.front()->pixelSize = waylandState.pendingSize * waylandState.bufferScale;
+         applyConfigure();
+     });
+ 
+@@ -703,7 +716,12 @@ bool Aquamarine::CWaylandOutput::commit() {
+ 
+     wlBuffer->pendingRelease = true;
+ 
++    // A buffer rendered at the preferred scale has the mode's size; one rendered before a
++    // scale change (still at scale 1) does not.
++    const int32_t bufferScale = STATE.buffer->size == waylandState.pendingSize * waylandState.bufferScale ? waylandState.bufferScale : 1;
++
+     waylandState.surface->sendAttach(wlBuffer->waylandState.buffer.get(), 0, 0);
++    waylandState.surface->sendSetBufferScale(bufferScale);
+     waylandState.surface->sendDamageBuffer(0, 0, INT32_MAX, INT32_MAX);
+ 
+     // Register the next wl_surface.frame callback as part of this commit's pending state,
+@@ -722,7 +740,7 @@ bool Aquamarine::CWaylandOutput::commit() {
+     }
+ 
+     waylandState.surface->sendCommit();
+-    waylandState.surfaceSize = STATE.buffer->size;
++    waylandState.surfaceSize = STATE.buffer->size / bufferScale;
+ 
+     // Flush immediately: commit() runs from the consumer's render path, outside
+     // dispatchEvents() (which flushes only at its top). Without this the buffer commit and

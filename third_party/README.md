@@ -92,3 +92,13 @@ plus:
   `INPUT_ATTACHMENT`, which Zink itself leaves out of linear shared images and KosmicKrisp cannot
   give a linear image, so every such image was refused: `EGL_MESA_image_dma_buf_export` returned
   fd -1, and importing a dma-buf as a render target failed (nested Hyprland could not render).
+
+## aquamarine (guest, patch only)
+
+The same flake builds nixpkgs' Hyprland against a patched aquamarine (its backend library):
+
+- `aquamarine-wayland-buffer-scale.patch`: the Wayland backend (Hyprland nested in tpd) ignored
+  the parent's scale. It rendered at the logical window size, so tpd stretched it 2x on a Retina
+  panel. It now takes `wl_surface.preferred_buffer_scale` (wl_compositor 6): the output mode is
+  the configured size times that scale, every commit declares its buffer scale, and pointer
+  positions stay in the parent's logical coordinates. To be proposed upstream.
