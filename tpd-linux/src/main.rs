@@ -1,0 +1,195 @@
+//! tpd-linux: the headless Linux VM that runs Linux apps for tpd (libkrun, Alpine Linux).
+//!
+//! Every app runs under `waypipe server` in the VM and reaches a `waypipe client` next to tpd, so
+//! its windows are ordinary tpd windows (the ChromeOS/Crostini model).
+//!
+//!   tpd-linux create              build ~/.tpd/linux/root.img (Alpine + foot, waybar, fuzzel, …)
+//!   tpd-linux run                 boot it; vsock 6000 → $DIR/waypipe.sock, $DIR/agent.sock → 6001
+//!   tpd-linux exec <command…>     start a Linux app (through the agent)
+//!   tpd-linux relay <from> <to>   forward connections: unix:PATH or tcp:HOST:PORT on either side
+//!
+//! The VM's waypipe connections need `waypipe --compress none -s $DIR/waypipe.sock client` running
+//! where tpd's WAYLAND_DISPLAY is. `TPD_LINUX_DIR` overrides ~/.tpd/linux; `TPD_LINUX_AGENT`
+//! (unix:PATH or tcp:HOST:PORT) overrides the agent address for `exec`.
+
+mod krun;
+mod relay;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail, ensure};
+
+const ALPINE_VERSION: &str = "3.25.0";
+const ALPINE_SHA256: &str = "d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672";
+const DISK_SIZE: &str = "16G";
+const CPUS: u8 = 4;
+const RAM_MIB: u32 = 4096;
+/// Guest → host: each app's waypipe server.
+const WAYPIPE_PORT: u32 = 6000;
+/// Host → guest: the launch agent.
+const AGENT_PORT: u32 = 6001;
+
+/// Files `create` copies into the bootstrap root; bootstrap.sh installs them into the image.
+const GUEST_FILES: [(&str, &str); 7] = [
+    ("bootstrap.sh", include_str!("../guest/bootstrap.sh")),
+    ("provision.sh", include_str!("../guest/provision.sh")),
+    ("init.sh", include_str!("../guest/init.sh")),
+    ("launch.sh", include_str!("../guest/launch.sh")),
+    ("waybar.jsonc", include_str!("../guest/waybar.jsonc")),
+    ("waybar.css", include_str!("../guest/waybar.css")),
+    ("mako.conf", include_str!("../guest/mako.conf")),
+];
+
+fn dir() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("TPD_LINUX_DIR") {
+        return Ok(dir.into());
+    }
+    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    Ok(Path::new(&home).join(".tpd/linux"))
+}
+
+fn path_str(path: &Path) -> Result<&str> {
+    path.to_str()
+        .with_context(|| format!("non-UTF-8 path {}", path.display()))
+}
+
+fn run_checked(command: &mut Command) -> Result<()> {
+    let status = command.status().with_context(|| format!("run {command:?}"))?;
+    ensure!(status.success(), "{command:?} failed: {status}");
+    Ok(())
+}
+
+/// Downloads the pinned Alpine minirootfs, then builds the root disk from inside a bootstrap VM
+/// so that Linux ownership and modes are set by Linux.
+fn create() -> Result<()> {
+    let dir = dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let image = dir.join("root.img");
+    ensure!(!image.exists(), "{} exists; delete it to recreate", image.display());
+
+    let tarball = dir.join(format!("alpine-minirootfs-{ALPINE_VERSION}-aarch64.tar.gz"));
+    if !tarball.exists() {
+        let url = format!(
+            "https://dl-cdn.alpinelinux.org/alpine/v{}/releases/aarch64/alpine-minirootfs-{ALPINE_VERSION}-aarch64.tar.gz",
+            &ALPINE_VERSION[..ALPINE_VERSION.rfind('.').expect("x.y.z")]
+        );
+        run_checked(Command::new("curl").args(["-fsSL", "-o"]).arg(&tarball).arg(&url))?;
+    }
+    let sum = Command::new("shasum").args(["-a", "256"]).arg(&tarball).output()?;
+    ensure!(
+        String::from_utf8_lossy(&sum.stdout).starts_with(ALPINE_SHA256),
+        "{} does not match the pinned SHA-256",
+        tarball.display()
+    );
+
+    // The bootstrap root: Alpine unpacked on the host, plus the tarball and scripts under /tpd.
+    let bootstrap = dir.join("bootstrap");
+    if bootstrap.exists() {
+        std::fs::remove_dir_all(&bootstrap)?;
+    }
+    std::fs::create_dir_all(bootstrap.join("tpd/guest"))?;
+    run_checked(Command::new("tar").arg("xzf").arg(&tarball).arg("-C").arg(&bootstrap))?;
+    std::fs::copy(&tarball, bootstrap.join("tpd/alpine-minirootfs.tar.gz"))?;
+    for (name, text) in GUEST_FILES {
+        let path = bootstrap.join("tpd/guest").join(name);
+        std::fs::write(&path, text)?;
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    }
+
+    let mke2fs = std::env::var("MKE2FS").unwrap_or_else(|_| "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs".into());
+    run_checked(Command::new("truncate").args(["-s", DISK_SIZE]).arg(&image))?;
+    run_checked(
+        Command::new(&mke2fs)
+            .args(["-q", "-t", "ext4", "-L", "tpd-linux"])
+            .arg(&image),
+    )?;
+
+    // krun_start_enter takes over the process: the bootstrap VM runs as a child.
+    let status = Command::new(std::env::current_exe()?)
+        .args(["vm-bootstrap", path_str(&bootstrap)?, path_str(&image)?])
+        .status()?;
+    std::fs::remove_dir_all(&bootstrap)?;
+    if !status.success() {
+        std::fs::remove_file(&image)?;
+        bail!("bootstrap VM failed: {status}");
+    }
+    println!("created {}", image.display());
+    Ok(())
+}
+
+fn vm_bootstrap(root: &str, image: &str) -> Result<()> {
+    let vm = krun::Vm::new(CPUS, RAM_MIB)?;
+    vm.root_dir(root)?;
+    vm.disk("root", image)?;
+    vm.exec("/tpd/guest/bootstrap.sh", &[], &["PATH=/usr/sbin:/usr/bin:/sbin:/bin"])?;
+    match vm.start()? {}
+}
+
+/// The Mac's time zone ("Europe/Amsterdam"), for the VM's clock: /etc/localtime links into zoneinfo.
+fn host_time_zone() -> Result<String> {
+    let target = std::fs::read_link("/etc/localtime").context("read /etc/localtime")?;
+    let target = target.to_string_lossy();
+    let (_, zone) = target
+        .split_once("zoneinfo/")
+        .with_context(|| format!("unexpected /etc/localtime → {target}"))?;
+    Ok(zone.to_owned())
+}
+
+/// Boots the root disk and runs the launch agent until the VM is shut down.
+fn run() -> Result<()> {
+    let dir = dir()?;
+    let image = dir.join("root.img");
+    ensure!(image.exists(), "no {}: run `tpd-linux create` first", image.display());
+    let agent = dir.join("agent.sock");
+    let _ = std::fs::remove_file(&agent);
+    let vm = krun::Vm::new(CPUS, RAM_MIB)?;
+    vm.disk("root", path_str(&image)?)?;
+    vm.root_disk_remount("/dev/vda", "ext4")?;
+    vm.vsock_port(WAYPIPE_PORT, path_str(&dir.join("waypipe.sock"))?, false)?;
+    vm.vsock_port(AGENT_PORT, path_str(&agent)?, true)?;
+    vm.console_output(path_str(&dir.join("console.log"))?)?;
+    let tz = format!("TZ={}", host_time_zone()?);
+    vm.exec(
+        "/usr/local/libexec/tpd-linux-init",
+        &[],
+        &["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", &tz],
+    )?;
+    eprintln!(
+        "tpd-linux: booting {} (console: {})",
+        image.display(),
+        dir.join("console.log").display()
+    );
+    match vm.start()? {}
+}
+
+/// Asks the agent to start `command` (one shell command line) in the VM.
+fn exec(command: &[String]) -> Result<()> {
+    ensure!(!command.is_empty(), "usage: tpd-linux exec <command…>");
+    let address = match std::env::var("TPD_LINUX_AGENT") {
+        Ok(address) => address,
+        Err(_) => format!("unix:{}", path_str(&dir()?.join("agent.sock"))?),
+    };
+    let line = command.join(" ");
+    ensure!(!line.contains('\n'), "the command must be one line");
+    let reply = relay::request(&address, &format!("{line}\n"))?;
+    ensure!(reply.starts_with("ok"), "agent: {reply}");
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("create") => create(),
+        Some("run") => krun::ensure_kernel_on_path().and_then(|()| run()),
+        Some("exec") => exec(&args[1..]),
+        Some("relay") if args.len() == 3 => relay::serve(&args[1], &args[2]),
+        Some("vm-bootstrap") if args.len() == 3 => {
+            krun::ensure_kernel_on_path().and_then(|()| vm_bootstrap(&args[1], &args[2]))
+        }
+        _ => {
+            eprintln!("usage: tpd-linux create | run | exec <command…> | relay <from> <to>");
+            std::process::exit(2);
+        }
+    }
+}

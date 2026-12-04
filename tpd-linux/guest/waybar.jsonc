@@ -1,0 +1,17 @@
+// tpd's bar: workspaces (ext-workspace-v1, served by tpd) and the clock. Installed as
+// /etc/xdg/waybar/config.jsonc; ~/.config/waybar/config.jsonc overrides it.
+{
+    "layer": "top",
+    "position": "top",
+    "height": 26,
+    "modules-left": ["ext/workspaces"],
+    "modules-center": ["clock"],
+    "modules-right": [],
+    "ext/workspaces": {
+        "format": "{name}",
+        "on-click": "activate"
+    },
+    "clock": {
+        "format": "{:%a %d %b  %H:%M}"
+    }
+}

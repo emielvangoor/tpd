@@ -1,8 +1,11 @@
 //! Wayland protocol handlers: what Linux clients (toolkits, bars, launchers, notification
 //! daemons, terminals) expect a compositor to offer.
 
-use smithay::desktop::{LayerSurface, PopupKind, Window, WindowSurfaceType, layer_map_for_output};
-use smithay::input::pointer::CursorImageStatus;
+use smithay::desktop::{
+    LayerSurface, PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window, WindowSurfaceType,
+    find_popup_root_surface, layer_map_for_output,
+};
+use smithay::input::pointer::{CursorImageStatus, Focus};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
@@ -144,8 +147,36 @@ impl XdgShellHandler for Tpd {
         }
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: WlSeat, _serial: Serial) {
-        // Popup grabs (menus closing on outside clicks) are not implemented yet.
+    /// Menus: keyboard and pointer go to the popup chain until a click outside its client
+    /// dismisses it (popup_done). A grab requested while another one is active is refused by
+    /// dismissing the new chain, as xdg-shell requires.
+    fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
+        let Some(seat) = Seat::<Tpd>::from_resource(&seat) else {
+            return;
+        };
+        let popup = PopupKind::Xdg(surface);
+        let Ok(root) = find_popup_root_surface(&popup) else {
+            return;
+        };
+        let Ok(mut grab) = self.popups.grab_popup(root, popup, &seat, serial) else {
+            return;
+        };
+        let previous = grab.previous_serial().unwrap_or_else(|| grab.serial());
+        if let Some(keyboard) = seat.get_keyboard() {
+            if keyboard.is_grabbed() && !(keyboard.has_grab(serial) || keyboard.has_grab(previous)) {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        }
+        if let Some(pointer) = seat.get_pointer() {
+            if pointer.is_grabbed() && !(pointer.has_grab(serial) || pointer.has_grab(previous)) {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        }
     }
 
     fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
@@ -284,7 +315,11 @@ impl PrimarySelectionHandler for Tpd {
     }
 }
 
-impl OutputHandler for Tpd {}
+impl OutputHandler for Tpd {
+    fn output_bound(&mut self, _output: smithay::output::Output, wl_output: WlOutput) {
+        self.workspace_output_bound(&wl_output);
+    }
+}
 
 impl ForeignToplevelListHandler for Tpd {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {

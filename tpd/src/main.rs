@@ -8,6 +8,7 @@ mod iomfb;
 mod layout;
 mod renderer;
 mod state;
+mod workspace_protocol;
 
 use std::path::Path;
 use std::sync::Arc;

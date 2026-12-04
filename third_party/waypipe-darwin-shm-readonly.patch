@@ -1,0 +1,22 @@
+diff --git a/src/kernel.rs b/src/kernel.rs
+index 1701865..a424d65 100644
+--- a/src/kernel.rs
++++ b/src/kernel.rs
+@@ -91,8 +91,15 @@ impl ExternalMapping {
+             /* For things like keymaps, ICC profiles, or dmabuf feedback lists,
+              * which correct programs should never change after sending, and
+              * which therefore should never be updated by the other party.
+-             * File sealing can be used to enforce this. */
+-            (libc::PROT_READ, libc::MAP_PRIVATE)
++             * File sealing can be used to enforce this.
++             * macOS rejects MAP_PRIVATE for POSIX shared memory (EINVAL), and
++             * compositors there send keymaps in POSIX shm; PROT_READ keeps a
++             * shared mapping read-only. */
++            if cfg!(target_os = "macos") {
++                (libc::PROT_READ, libc::MAP_SHARED)
++            } else {
++                (libc::PROT_READ, libc::MAP_PRIVATE)
++            }
+         } else {
+             (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED)
+         };

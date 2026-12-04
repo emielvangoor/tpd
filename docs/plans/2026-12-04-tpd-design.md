@@ -50,7 +50,7 @@ flowchart TB
     LY["Layout engine: Hyprland semantics"]
   end
   G["Greeter (Wayland client, PAM)"] --> W
-  SH["Shell: bar, launcher, notifications, lock (Rust, smithay-client-toolkit)"] --> W
+  SH["Shell: waybar, fuzzel, mako, foot (Linux programs, unchanged)"] --> W
   VM["Linux VM (headless, libkrun): Linux apps, windows via waypipe over vsock; GPU Venus to MoltenVK"] --> W
   NA["Optional: Wayland apps compiled for macOS"] -.-> W
   MB["Bonus: Mac app bridge"] -.-> W
@@ -117,17 +117,19 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 
 ### Application lanes
 
-1. **Linux apps (primary)**: one headless Linux VM on libkrun/krunkit, booted at login. Its
-   home directory is shared from macOS (virtiofs), so apps see the user's files. Each app's
-   Wayland connection goes through `waypipe` (Darwin port: `waypipe-darwin` or Wawona
-   `wwn-waypipe`) over vsock (krunkit's `virtio-vsock,socketURL=` unix socket) into tpd, so every
-   app window is an individual tpd window. tpd's launcher starts Linux apps inside the VM.
-   GPU via Venus to MoltenVK (krunkit ≥ 1.3.2, libkrun ≥ 1.19.6, patched guest Mesa): fine for
-   browsers and editors, slower for heavy 3D. Clipboard and drag-and-drop need a small bridge
-   between tpd and the VM. libkrun's rutabaga cross-domain Wayland channel (zero-copy, ChromeOS
-   style) is a later optimization over waypipe's copies.
-2. **Own shell**: bar, launcher, notifications and lock written in Rust on
-   smithay-client-toolkit, running natively.
+1. **Linux apps (primary)**: one headless Linux VM (Alpine) that `tpd-linux` runs through
+   libkrun's C API, booted at login. Inside, one `waypipe server` serves the VM's Wayland display
+   and forwards every client over vsock to a `waypipe` client next to tpd (waypipe-darwin with
+   a shm patch), so every app window is an individual tpd window; tpd's keybinds launch apps in
+   the VM through `tpd-linux exec`. The home directory is to be shared from macOS (virtiofs) so
+   apps see the user's files. GPU via Venus to MoltenVK (libkrun ≥ 1.19.6, patched guest Mesa):
+   fine for browsers and editors, slower for heavy 3D; until then apps render in software.
+   Clipboard and drag-and-drop need a small bridge between tpd and the VM. libkrun's rutabaga
+   cross-domain Wayland channel (zero-copy, ChromeOS style) is a later optimization over
+   waypipe's copies.
+2. **Shell**: waybar, fuzzel, mako and foot, unchanged, in the Linux VM; tpd implements the
+   protocols they use (layer-shell, xdg-output, ext-workspace, foreign-toplevel). A lock screen
+   and the greeter are tpd's own.
 3. **Wayland apps compiled for macOS (optional)**: libwayland + epoll-shim, Qt6 qtwayland
    (macOS is an allowed platform), terminals and small C clients. GTK4 needs its Darwin Wayland
    gate patched. Toolchain recipes from Wawona's `wwn-toolchain`.
@@ -174,8 +176,8 @@ over the network. Prior art to read: Tart `Sources/tart/VM.swift` and `Platform/
 | P | Probes in the guest (below) | the takeover premises |
 | M1 ✅ | tpd shows Wayland windows: minimal compositor on the `iomfb` backend in the guest, a Wayland client on screen (`docs/milestones/m1.md`) | Wayland core + output |
 | M2 ✅ | Input: keyboard and pointer into tpd and its clients (`docs/milestones/m2.md`) | input path (P4) |
-| M3 | Usable session: tiling, workspaces, keybinds, own bar and launcher | the desktop |
-| M4 | Linux VM lane: headless libkrun VM at login, Firefox from the VM as a tpd window via waypipe. During development libkrun runs on the host (macOS guests have no nested virtualization) and waypipe reaches the guest's tpd over the network | Linux apps |
+| M3 ✅ | Usable session: tiling, workspaces, keybinds; the bar, launcher, notifications and terminal are waybar, fuzzel, mako and foot (`docs/milestones/m3.md`) | the desktop |
+| M4 ✅ | Linux VM lane: headless libkrun VM, Firefox from the VM as a tpd window via waypipe. During development libkrun runs on the host (macOS guests have no nested virtualization) and waypipe reaches the guest's tpd over the network (`docs/milestones/m4.md`) | Linux apps |
 | M5 | Boot straight into tpd: LaunchDaemon, WindowServer/loginwindow removed, greeter login into `user/<uid>` | takeover from boot (P3, P5) |
 | M6 | Real hardware: `iomfb` + IOHID on a dedicated Mac: modes, hotplug, brightness, sleep | bare metal |
 | M7 | Mac app bridge | bonus |

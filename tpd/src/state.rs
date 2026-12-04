@@ -42,6 +42,7 @@ use crate::input::InputEvent;
 use crate::iomfb::Framebuffer;
 use crate::layout::{self, Direction, Layout};
 use crate::renderer::{Placement, Renderer, Texture};
+use crate::workspace_protocol::WorkspaceProtocol;
 
 const BACKGROUND: [f64; 4] = [0.08, 0.09, 0.11, 1.0];
 /// Linux BTN_LEFT; HID button n maps to BTN_LEFT + n - 1 (left, right, middle).
@@ -125,6 +126,7 @@ pub struct Tpd {
     _output_manager_state: OutputManagerState,
     _viewporter_state: ViewporterState,
     _cursor_shape_state: CursorShapeManagerState,
+    pub workspace_protocol: WorkspaceProtocol,
 
     /// Keeps the wl_seat global alive; input goes through `keyboard` and `pointer`.
     _seat: Seat<Tpd>,
@@ -216,6 +218,7 @@ impl Tpd {
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Tpd>(&display),
             _viewporter_state: ViewporterState::new::<Tpd>(&display),
             _cursor_shape_state: CursorShapeManagerState::new::<Tpd>(&display),
+            workspace_protocol: WorkspaceProtocol::new(&display),
             seat_state,
             _seat: seat,
             keyboard,
@@ -335,7 +338,14 @@ impl Tpd {
                 }
             }
         }
+        self.publish_workspaces();
         self.needs_redraw = true;
+    }
+
+    pub fn switch_workspace(&mut self, index: usize) {
+        self.active = index;
+        self.relayout();
+        self.refresh_focus();
     }
 
     // MARK: windows
@@ -657,11 +667,7 @@ impl Tpd {
                     toplevel.send_close();
                 }
             }
-            Action::Workspace(index) => {
-                self.active = index;
-                self.relayout();
-                self.refresh_focus();
-            }
+            Action::Workspace(index) => self.switch_workspace(index),
             Action::MoveToWorkspace(index) => {
                 if index == self.active {
                     return;
