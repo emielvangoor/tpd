@@ -1,9 +1,9 @@
 #!/bin/sh
 # Installs tpd into the guest from the shared folder:
 #   tpdvm exec <vm> -- sh "/Volumes/My Shared Files/install-tpd.sh"
-# Binaries go to /usr/local/bin, the bundled xkeyboard-config database to /usr/local/share/tpd/xkb,
-# and the launchd job dev.tpd.tpd (start: launchctl kickstart system/dev.tpd.tpd, log:
-# /var/log/tpd.log).
+# Binaries go to /usr/local/bin (with tpd-now, the one-shot takeover), the bundled xkeyboard-config
+# database to /usr/local/share/tpd/xkb, and the launchd job dev.tpd.tpd (start: launchctl kickstart
+# system/dev.tpd.tpd, log: /var/log/tpd.log).
 #
 # tpd reads keyboards and pointers with IOHIDManager, which TCC gates behind Input Monitoring
 # (kTCCServiceListenEvent) even for root. TCC attributes the request to the responsible process,
@@ -17,6 +17,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 install -d -m 755 /usr/local/bin /usr/local/share/tpd
 install -m 755 "$here/tpd" "$here/tpd-session" "$here/tpd-greeter" "$here/tpd-demo-client" "$here/tpd-linux" \
     "$here/waypipe" /usr/local/bin/
+install -m 755 "$here/tpd-now.sh" /usr/local/bin/tpd-now
 rm -rf /usr/local/share/tpd/xkb
 cp -R "$here/xkb" /usr/local/share/tpd/xkb
 install -m 644 "$here/tpd.pam" /etc/pam.d/tpd

@@ -75,7 +75,7 @@ flowchart LR
 | Idle Linux VM with Hyprland | ~0.3% host CPU |
 | Hyprland's output to tpd without a copy (cross-domain, Metal memory) | stage 4 |
 | Real hardware: internal panel, keyboard and trackpad, sleep | stage 4 |
-| "tpd now": take over a running Mac until the next reboot | stage 5 |
+| "tpd now": hand a logged-in Mac to tpd until the next reboot (`tpd-now`) | ✅ (guest) |
 
 ![GPU-rendered apps in nested Hyprland](docs/screenshots/gpu-apps.png)
 
@@ -134,6 +134,8 @@ The golden macOS guest every clone starts from is built once per macOS version
 | `make linux` | restart the Linux VM and wire it to the guest (restarts tpd) |
 | `make linux-image` | rebuild the Linux VM image: Alpine, Nix, the patched Mesa, Hyprland (~20–30 min) |
 | `make app APP=…` | start an app in the session's Hyprland |
+| `make desktop` / `make now` | boot the guest to the macOS desktop (ready for tpd now) / tpd now: hand it to tpd until its next reboot |
+| `make boot` | the guest boots straight into tpd again |
 | `make log` / `make status` | tpd's log, guest and VM state |
 | `make check` | clippy and all tests |
 | `make stop` | stop the Linux VM and the guest |

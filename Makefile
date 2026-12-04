@@ -5,6 +5,7 @@
 #   make up         start a guest that boots into tpd, wired to the Linux VM (nested Hyprland)
 #   make user       create a test account in the guest (ACCOUNT=tpdtest PASSWORD=tpd-login-2026)
 #   make desktop    switch the guest back to the macOS desktop (make boot returns to tpd)
+#   make now        hand the guest's running macOS desktop to tpd until its next reboot
 #   make stop       stop the Linux VM and the guest
 #
 # `make help` lists everything.
@@ -19,7 +20,7 @@ APP ?= ghostty
 
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help setup build check up guest linux linux-image deploy user boot desktop reboot app log status stop require-guest
+.PHONY: help setup build check up guest linux linux-image deploy user boot desktop now reboot app log status stop require-guest
 
 help:
 	@echo "make setup         install dependencies, build, create the Linux VM image (once)"
@@ -32,7 +33,8 @@ help:
 	@echo "make deploy        build and install into the running guest; restarts tpd"
 	@echo "make user          create ACCOUNT/PASSWORD in the guest ($(ACCOUNT) / $(PASSWORD))"
 	@echo "make boot          guest boots straight into tpd again after make desktop, reboot"
-	@echo "make desktop       guest boots into the macOS desktop again (takeover off), reboot"
+	@echo "make desktop       guest boots into the macOS desktop again, ready for make now; reboot"
+	@echo "make now           tpd now: the guest's macOS desktop goes, tpd takes the display"
 	@echo "make app APP=...   start a Linux app in the session's Hyprland (default: ghostty)"
 	@echo "make log           follow tpd's log in the guest"
 	@echo "make status        guest, Linux VM and tpd state"
@@ -87,8 +89,12 @@ boot: require-guest
 	scripts/dev-linux.sh $(GUEST)
 
 desktop: require-guest
-	$(TPDVM) exec $(GUEST) -- sh "$(SHARE)/takeover.sh" off
+	$(TPDVM) exec $(GUEST) -- sh "$(SHARE)/takeover.sh" prepare
 	$(MAKE) reboot
+
+# The one-shot takeover (tpdvm/guest/tpd-now.sh); a reboot returns the guest to its desktop.
+now: require-guest
+	$(TPDVM) exec $(GUEST) -- /usr/local/bin/tpd-now
 
 reboot: require-guest
 	$(TPDVM) exec $(GUEST) -- sh -c '(sleep 1; reboot) >/dev/null 2>&1 &'
