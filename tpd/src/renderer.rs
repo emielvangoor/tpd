@@ -22,7 +22,9 @@ const SHADERS: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
 
-struct Quad { float4 rect; float2 viewport; };   // rect: x, y, width, height in pixels, y down
+// rect: destination x, y, width, height in display pixels (y down); uv: source x, y, width, height
+// as fractions of the texture.
+struct Quad { float4 rect; float4 uv; float2 viewport; };
 struct Varyings { float4 position [[position]]; float2 uv; };
 
 vertex Varyings quad_vertex(uint id [[vertex_id]], constant Quad &quad [[buffer(0)]]) {
@@ -30,14 +32,15 @@ vertex Varyings quad_vertex(uint id [[vertex_id]], constant Quad &quad [[buffer(
     float2 pixel = quad.rect.xy + corner * quad.rect.zw;
     Varyings out;
     out.position = float4(pixel.x / quad.viewport.x * 2 - 1, 1 - pixel.y / quad.viewport.y * 2, 0, 1);
-    out.uv = corner;
+    out.uv = quad.uv.xy + corner * quad.uv.zw;
     return out;
 }
 
 fragment float4 quad_fragment(Varyings in [[stage_in]], texture2d<float> image [[texture(0)]],
                               constant uint &opaque [[buffer(0)]]) {
-    constexpr sampler nearest(filter::nearest, address::clamp_to_edge);
-    float4 color = image.sample(nearest, in.uv);
+    // Linear filtering: exact at 1:1, smooth when scale-1 clients are drawn at the output scale.
+    constexpr sampler linear(filter::linear, address::clamp_to_edge);
+    float4 color = image.sample(linear, in.uv);
     return opaque ? float4(color.rgb, 1) : color;         // wl_shm ARGB is premultiplied
 }
 "#;
@@ -54,11 +57,17 @@ pub struct Texture {
     pub opaque: bool,
 }
 
-/// Where to draw a texture, in display pixels.
+/// A texture drawn into a rectangle of the display.
 pub struct Placement<'a> {
     pub texture: &'a Texture,
-    pub x: f32,
-    pub y: f32,
+    /// Destination x, y, width, height in display pixels.
+    pub dst: [f32; 4],
+    /// Source x, y, width, height as fractions of the texture (`FULL` for all of it).
+    pub src: [f32; 4],
+}
+
+impl Placement<'_> {
+    pub const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 }
 
 struct Target {
@@ -199,17 +208,10 @@ impl Renderer {
         let viewport = [self.width as f32, self.height as f32];
         for placement in placements {
             let texture = placement.texture;
-            // Matches `struct Quad`: float4 rect, float2 viewport (+ padding to 32 bytes).
-            let quad: [f32; 8] = [
-                placement.x,
-                placement.y,
-                texture.width as f32,
-                texture.height as f32,
-                viewport[0],
-                viewport[1],
-                0.0,
-                0.0,
-            ];
+            // Matches `struct Quad`: float4 rect, float4 uv, float2 viewport (+ padding to 48 bytes).
+            let [x, y, w, h] = placement.dst;
+            let [u, v, uw, vh] = placement.src;
+            let quad: [f32; 12] = [x, y, w, h, u, v, uw, vh, viewport[0], viewport[1], 0.0, 0.0];
             let opaque = u32::from(texture.opaque);
             unsafe {
                 encoder.setVertexBytes_length_atIndex(NonNull::from(&quad).cast(), size_of_val(&quad), 0);

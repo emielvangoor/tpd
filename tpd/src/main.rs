@@ -1,8 +1,11 @@
 //! tpd: a Wayland compositor that owns the macOS display through IOMobileFramebuffer, renders with
 //! Metal and reads keyboards and pointers through IOHIDManager.
 
+mod config;
+mod handlers;
 mod input;
 mod iomfb;
+mod layout;
 mod renderer;
 mod state;
 
@@ -19,12 +22,12 @@ use smithay::reexports::wayland_server::Display;
 use smithay::wayland::socket::ListeningSocketSource;
 use tracing::{info, warn};
 
+use crate::config::Config;
+use crate::handlers::ClientState;
 use crate::iomfb::Framebuffer;
 use crate::renderer::Renderer;
-use crate::state::{ClientState, Tpd};
+use crate::state::Tpd;
 
-/// Frame period until presentation is paced by IOMFB vsync notifications.
-const FRAME: Duration = Duration::from_millis(16);
 /// Where tpd's installer puts the bundled xkeyboard-config database.
 const XKB_ROOT: &str = "/usr/local/share/tpd/xkb";
 
@@ -57,6 +60,13 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).init();
     ensure_runtime_dir()?;
     ensure_xkb_root()?;
+    // Spawned programs are never waited for; let the kernel reap them.
+    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
+    let (config, config_path) = Config::load()?;
+    info!(
+        "config: {}",
+        config_path.map_or("defaults".into(), |path| path.display().to_string())
+    );
 
     let framebuffer = Framebuffer::open()?;
     info!(
@@ -67,14 +77,21 @@ fn main() -> Result<()> {
 
     let mut event_loop: EventLoop<Tpd> = EventLoop::try_new()?;
     let display: Display<Tpd> = Display::new()?;
-    let mut tpd = Tpd::new(display.handle(), framebuffer, renderer)?;
-
     let socket = ListeningSocketSource::new_auto()?;
+    let socket_name = socket.socket_name().to_string_lossy().into_owned();
     info!(
-        "WAYLAND_DISPLAY={} XDG_RUNTIME_DIR={}",
-        socket.socket_name().to_string_lossy(),
+        "WAYLAND_DISPLAY={socket_name} XDG_RUNTIME_DIR={}",
         std::env::var("XDG_RUNTIME_DIR")?
     );
+    let mut tpd = Tpd::new(
+        display.handle(),
+        event_loop.get_signal(),
+        socket_name,
+        config,
+        framebuffer,
+        renderer,
+    )?;
+
     let handle = event_loop.handle();
     handle
         .insert_source(socket, |stream, _, tpd| {
@@ -97,19 +114,31 @@ fn main() -> Result<()> {
             }
         })
         .map_err(|e| e.error)?;
+    // Frame clock: the output's refresh period. IOMFB vsync notifications are enabled without
+    // error on the paravirtual display but never delivered there (docs/milestones/m3.md).
+    let refresh_mhz = tpd
+        .output
+        .current_mode()
+        .expect("output mode is set at startup")
+        .refresh;
+    let frame = Duration::from_micros(1_000_000_000 / refresh_mhz as u64);
     handle
-        .insert_source(Timer::from_duration(FRAME), |_, _, tpd| {
+        .insert_source(Timer::immediate(), move |_, _, tpd| {
             if let Err(error) = tpd.tick() {
                 warn!("frame failed: {error:#}");
             }
-            TimeoutAction::ToDuration(FRAME)
+            TimeoutAction::ToDuration(frame)
         })
         .map_err(|e| e.error)?;
 
+    for command in tpd.config.autostart.clone() {
+        tpd.spawn(&command);
+    }
     event_loop.run(None, &mut tpd, |tpd| {
         if let Err(error) = tpd.display.flush_clients() {
             warn!("flush_clients: {error}");
         }
     })?;
+    info!("tpd exiting");
     Ok(())
 }

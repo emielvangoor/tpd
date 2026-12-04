@@ -2,7 +2,7 @@
 //!
 //! Opens the first `IOMobileFramebuffer` IOKit service directly: `IOMobileFramebufferGetMainDisplay`
 //! skips displays flagged external, and the VM's `AppleParavirtDisplay` is one. Swaps do not block
-//! (docs/probes/p2-metal.md); pacing is the caller's job.
+//! (docs/probes/p2-metal.md); the caller paces them.
 
 use std::ffi::{CStr, c_char, c_void};
 
