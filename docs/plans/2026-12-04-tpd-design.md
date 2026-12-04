@@ -87,9 +87,16 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 
 - Machine policy: Reduced Security boot policy, SIP disabled.
 - `com.apple.WindowServer` and `com.apple.loginwindow` disabled with `launchctl disable system/…`
-  (state persists on the data volume); tpd installed as a LaunchDaemon.
-- Userspace watchdog: tpd satisfies the WindowServer check-in (or the watchdog is disabled, see
-  Wawona `iowatchdog-tools`); otherwise the kernel panics.
+  (state persists on the data volume); tpd installed as a LaunchDaemon. P3: with the sticky
+  disable WindowServer never starts (it is launched on demand through its Mach services, not at
+  load), the guest ran 10 minutes without a panic, and `launchctl enable` + reboot restores Aqua
+  cleanly. A non-sticky boot job running `bootout` is also stable, but WindowServer and
+  loginwindow have already started by the time it runs (~5 s after kernel start).
+- Userspace watchdog: no watchdog panic in any P3 run in the guest (`watchdogd` not running). It
+  stays a real-hardware risk (M6), where Wawona saw the panics.
+- WindowServer-hosted services tpd must provide: without WindowServer the guest busy-loops
+  (`AppleVirtualPlatformHIDBridge` ~190% CPU retrying `com.apple.iohideventsystem`, launchd ~87%,
+  `audiomxd` ~74%, `configd` ~49%). Hosting the HID event system belongs to M2/P4.
 - Greeter is a Wayland client; tpd authenticates through `/etc/pam.d/tpd` (Apple's sshd stack:
   `pam_opendirectory`, `pam_launchd`), which creates `user/<uid>`. There is no `gui/<uid>`
   domain: that one is created only by loginwindow.
@@ -174,7 +181,7 @@ Each probe is a small root LaunchDaemon in a fresh clone, so its result decides 
 |---|---|---|
 | P1 ✅ | open the IOMobileFramebuffer service, swap a BGRA IOSurface onto layer 0 (`probe-iomfb`) | `iomfb` in the guest: works with and without WindowServer, no entitlement, no root needed |
 | P2 ✅ | Metal render into IOSurface-backed textures from a launchd job, presented via IOMFB (`probe-metal`) | renderer in tpd: works as a daemon and as a user, with and without WindowServer; swaps need vsync pacing |
-| P3 (in progress) | boot without WindowServer for 10+ minutes; cover the kernel watchdog; reboot with WindowServer back and confirm Aqua returns cleanly. So far: a non-sticky boot job (`launchctl bootout` of WindowServer and loginwindow, ~5 s after kernel start) runs without panic, but WindowServer still starts briefly first (on demand, via loginwindow's lookup), and the guest busy-loops (`AppleVirtualPlatformHIDBridge` ~190% CPU, launchd ~85%) because WindowServer also hosts `com.apple.iohideventsystem` | watchdog strategy, safe enable/disable, which WindowServer-hosted services tpd must provide |
+| P3 ✅ (guest) | boot without WindowServer 10+ minutes, both a non-sticky boot-time `bootout` and the sticky `launchctl disable`; re-enable and reboot | sticky disable: WindowServer never starts, no panic in 10 min, Aqua returns cleanly; non-sticky: stable, but WindowServer starts briefly first. No watchdog panic in the guest; the guest busy-loops without `com.apple.iohideventsystem` (P4). Results: `docs/probes/p3-no-windowserver.md` |
 | P4 | IOHIDManager seize of the guest keyboard/trackpad with a pre-seeded ListenEvent grant; whether tpd must host `com.apple.iohideventsystem` | guest input path |
 | P5 | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock | session bootstrap |
 | P6 | on real hardware (a macOS guest cannot nest a VM): start a libkrun Linux VM from a process with WindowServer gone and forward one Wayland client over waypipe | Linux VM lane works without WindowServer |
@@ -190,8 +197,8 @@ compositors, GUI-only setup), but its incidents apply directly:
 - Older builds unloaded WindowServer at login; this was removed after kernel panics around the
   watchdog and Aqua restore (2026-08-20, 2026-08-23).
 - Their rule: never use sticky `launchctl disable` / `unload -w` on WindowServer ("same restore
-  panic class"). tpd's boot design uses exactly that, so P3 must prove the disable/enable cycle
-  in the VM before any real hardware.
+  panic class"). P3 ran exactly that disable/enable cycle in the guest without a panic; real
+  hardware still has to repeat it (M6).
 - `iowatchdog-tools` (Path B sticky disable ACK) is the known way to cover the watchdog.
 - Their planned "Path C" (WindowServer alive but parked, panel owned by the compositor, Cocoa apps
   still talk to WindowServer) is the shape of tpd's M6 Mac app bridge.
