@@ -14,7 +14,7 @@ install -m 755 /tpd/guest/init.sh /mnt/root/usr/local/libexec/tpd-linux-init
 install -m 755 /tpd/guest/launch.sh /mnt/root/usr/local/libexec/tpd-linux-launch
 install -D -m 644 /tpd/guest/session.sh /mnt/root/etc/tpd-linux/session
 install -D -m 644 /tpd/guest/gpu-flake.nix /mnt/root/etc/tpd-linux/gpu/flake.nix
-install -D -m 644 /tpd/guest/mesa-venus-blob-alignment.patch /mnt/root/etc/tpd-linux/gpu/mesa-venus-blob-alignment.patch
+install -m 644 /tpd/guest/mesa-*.patch /mnt/root/etc/tpd-linux/gpu/
 install -D -m 644 /tpd/guest/waybar.jsonc /mnt/root/etc/xdg/waybar/config.jsonc
 install -D -m 644 /tpd/guest/waybar.css /mnt/root/etc/xdg/waybar/style.css
 # mako reads only per-user configuration; adduser copies /etc/skel into the new home.

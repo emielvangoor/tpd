@@ -39,9 +39,11 @@ help:
 	@echo "make stop          stop the Linux VM and the guest"
 
 setup:
-	brew install libkrunfw libepoxy molten-vk zig e2fsprogs meson ninja pkgconf bison xkeyboard-config
+	brew install libkrunfw zig e2fsprogs meson ninja pkgconf bison cmake xkeyboard-config \
+		vulkan-loader llvm libclc spirv-llvm-translator
 	scripts/build-xkbcommon.sh
 	scripts/build-waypipe.sh
+	scripts/build-kosmickrisp.sh
 	scripts/build-libkrun.sh
 	$(MAKE) build
 	test -f $(HOME)/.tpd/linux/root.img || $(TPD_LINUX) create

@@ -71,14 +71,43 @@ impl Vm {
         })
     }
 
-    /// A virtio-gpu device: Venus (Vulkan) only, executed on the host GPU through virglrenderer
-    /// and MoltenVK. `window` is the host-visible window in bytes (guest address space, not
-    /// reserved memory).
+    /// A virtio-gpu device: Venus (Vulkan) only, executed on the host GPU by virglrenderer on
+    /// KosmicKrisp (scripts/build-kosmickrisp.sh), which has what Zink needs for OpenGL and
+    /// MoltenVK lacks (nullDescriptor, logicOp). virglrenderer runs Venus in its render server
+    /// (a thread of this process on macOS). libkrun never polls it, so each context's fences are
+    /// retired by a sync thread the render server wakes (thread sync, async fence callbacks).
+    /// `window` is the host-visible window in bytes (guest address space, not reserved memory).
     pub fn gpu_venus(&self, window: u64) -> Result<()> {
+        const VIRGLRENDERER_THREAD_SYNC: u32 = 1 << 1;
         const VIRGLRENDERER_VENUS: u32 = 1 << 6;
         const VIRGLRENDERER_NO_VIRGL: u32 = 1 << 7;
+        const VIRGLRENDERER_USE_ASYNC_FENCE_CB: u32 = 1 << 8;
+        const VIRGLRENDERER_RENDER_SERVER: u32 = 1 << 9;
+        const KOSMICKRISP_ICD: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../.deps/kosmickrisp/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json"
+        );
+        ensure!(
+            std::path::Path::new(KOSMICKRISP_ICD).exists(),
+            "no KosmicKrisp ({KOSMICKRISP_ICD}): scripts/build-kosmickrisp.sh"
+        );
+        // SAFETY: called while configuring the VM, before libkrun or anything else starts a
+        // thread; virglrenderer's Vulkan loader reads these when the VM starts. Custom border
+        // colors are one of Zink's base requirements.
+        unsafe {
+            std::env::set_var("VK_DRIVER_FILES", KOSMICKRISP_ICD);
+            std::env::set_var("MESA_KK_EXPERIMENTAL", "custom_border");
+        }
         check("krun_set_gpu_options2", unsafe {
-            krun_set_gpu_options2(self.ctx, VIRGLRENDERER_VENUS | VIRGLRENDERER_NO_VIRGL, window)
+            krun_set_gpu_options2(
+                self.ctx,
+                VIRGLRENDERER_VENUS
+                    | VIRGLRENDERER_NO_VIRGL
+                    | VIRGLRENDERER_THREAD_SYNC
+                    | VIRGLRENDERER_USE_ASYNC_FENCE_CB
+                    | VIRGLRENDERER_RENDER_SERVER,
+                window,
+            )
         })
     }
 

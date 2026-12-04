@@ -18,20 +18,68 @@ keymap in POSIX shm, so every Linux app's connection failed. On macOS the patch 
 
 ## libkrun (patch only)
 
-`scripts/build-libkrun.sh` builds libkrun 1.19.8 the way Homebrew's formula does (slp's
-`virglrenderer-0.10.4e-krunkit` with Venus, linked statically) plus
-`libkrun-tsi-dgram-connected.patch`: with libkrunfw 5.6.4 (guest kernel 6.12.115) the guest
-kernel drops replies to connected UDP sockets that TSI proxies, because libkrun sends them from
-port 0. c-ares resolves over connected UDP, so curl and Nix could not resolve any host. The patch
-is the fix tested in [libkrunfw#157](https://github.com/libkrun/libkrunfw/issues/157); drop it
-once a libkrun release contains it.
+`scripts/build-libkrun.sh` builds libkrun 1.19.8 the way Homebrew's formula does, linked
+statically against its own virglrenderer, libepoxy and SPIRV-Tools, plus three patches:
+
+- `libkrun-tsi-dgram-connected.patch`: with libkrunfw 5.6.4 (guest kernel 6.12.115) the guest
+  kernel drops replies to connected UDP sockets that TSI proxies, because libkrun sends them from
+  port 0. c-ares resolves over connected UDP, so curl and Nix could not resolve any host. The
+  patch is the fix tested in [libkrunfw#157](https://github.com/libkrun/libkrunfw/issues/157);
+  drop it once a libkrun release contains it.
+- `libkrun-macos-resource-map.patch`: rutabaga took a blob's host address from
+  `virgl_renderer_resource_get_map_ptr` and mapped only blobs exported as `APPLE`, both only in
+  slp's virglrenderer fork. It now takes the address from upstream's
+  `virgl_renderer_resource_map` and maps any blob by it (shm, Metal heap, IOSurface).
+- `libkrun-macos-no-resource-uuid.patch`: the virtio-gpu device offered resource UUIDs, which
+  tell the guest that blobs can be shared with other virtio devices as dma-bufs. Venus then asked
+  for cross-device blobs, which virglrenderer cannot make on macOS, so every exportable allocation
+  was refused once before its retry. Off on macOS.
+
+## virglrenderer (patch only)
+
+virglrenderer 1.3.0 with the patches in `virglrenderer-patches.txt`, applied in that order:
+
+- startergo's [homebrew-virglrenderer](https://github.com/startergo/homebrew-virglrenderer) tap
+  (`tap/`): the macOS port.
+- [OmacVM](https://github.com/gillesgoetsch/OmacVM)'s runtime patches (`omacvm/`, MIT): Venus on
+  macOS with KosmicKrisp, dma-buf emulated by Metal heap export, the render server as a thread,
+  eventfd emulated for its fence threads.
+- tpd's own (`virglrenderer/`): `venus-image-mtlheap.patch`. An emulated dma-buf image asked for
+  `MTLTEXTURE` handles, which KosmicKrisp refuses for images, so no guest image could be
+  exportable; it now asks for `MTLHEAP`, as its memory is exported.
+
+libepoxy 1.5.10 is built with EGL (`libepoxy-macos-egl.patch`: libepoxy compiles its EGL code on
+Apple only for X11); virglrenderer's build needs the EGL entry points, which Venus never calls.
+
+## KosmicKrisp (patch only)
+
+`scripts/build-kosmickrisp.sh` builds Mesa's Vulkan driver on Metal at a pinned main commit, the
+Vulkan driver virglrenderer runs Venus on. Two patches take Zink on it from OpenGL 2.1 to 4.6
+(ES 3.2):
+
+- `kosmickrisp-transform-feedback.patch`: `VK_EXT_transform_feedback`, Mesa
+  [!44928](https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44928) (not yet merged), code
+  only. Drop it once the pinned commit contains it.
+- `kosmickrisp-rgb32-texel-buffers.patch`: RGB32 uniform texel buffers below Apple GPU family 11
+  (M1-M4), which Metal only has natively from M5: an R32 texture buffer of three times the
+  elements whose fetches read the three channels. Zink needs them
+  (`ARB_texture_buffer_object_rgb32`) for OpenGL 4.0 and up. To be proposed upstream.
 
 ## Mesa (guest, patch only)
 
 `tpd-linux/guest/gpu/flake.nix` builds nixpkgs' Mesa with only the Venus Vulkan driver and Zink,
-plus `mesa-venus-blob-alignment.patch`: libkrun maps host-visible GPU blobs with `hv_vm_map`,
-which needs 16 KiB-aligned sizes. Mesa aligns blobs to what the kernel reports in
-`VIRTGPU_PARAM_BLOB_ALIGNMENT`, but the 6.12 guest kernel predates that parameter, so Mesa
-aligned to 1 and `vkCreateInstance` failed with `VK_ERROR_OUT_OF_HOST_MEMORY`
-([krunkit#114](https://github.com/libkrun/krunkit/issues/114)). The patch defaults the alignment
-to 16 KiB; a kernel that reports it still overrides it.
+plus:
+
+- `mesa-venus-blob-alignment.patch`: libkrun maps host-visible GPU blobs with `hv_vm_map`, which
+  needs 16 KiB-aligned sizes. Mesa aligns blobs to what the kernel reports in
+  `VIRTGPU_PARAM_BLOB_ALIGNMENT`, but the 6.12 guest kernel predates that parameter, so Mesa
+  aligned to 1 and `vkCreateInstance` failed with `VK_ERROR_OUT_OF_HOST_MEMORY`
+  ([krunkit#114](https://github.com/libkrun/krunkit/issues/114)). The patch defaults the alignment
+  to 16 KiB; a kernel that reports it still overrides it.
+- `mesa-egl-zink-kopper-fallback.patch`: on a Wayland compositor without `wl_drm` or dma-buf
+  (tpd), EGL reached Zink only through DRI and so fell back to a CPU renderer. It now tries Zink
+  through kopper first, which presents through Vulkan WSI (`wl_shm` with `MESA_VK_WSI_DEBUG=sw`).
+- `mesa-zink-linear-modifier-usage.patch`: Zink's LINEAR modifier fallback asked for
+  `INPUT_ATTACHMENT`, which Zink itself leaves out of linear shared images and KosmicKrisp cannot
+  give a linear image, so every exportable image was refused and
+  `EGL_MESA_image_dma_buf_export` returned fd -1.

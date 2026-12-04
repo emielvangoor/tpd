@@ -1,0 +1,100 @@
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 68a45f8..21ca766 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -19,8 +19,6 @@ use krun_display::{
+     DisplayBackend, DisplayBackendBasicFramebuffer, DisplayBackendInstance, Rect, ResourceFormat,
+ };
+ use libc::c_void;
+-#[cfg(target_os = "macos")]
+-use rutabaga_gfx::RUTABAGA_MEM_HANDLE_TYPE_APPLE;
+ #[cfg(all(feature = "virgl_resource_map2", target_os = "linux"))]
+ use rutabaga_gfx::RUTABAGA_MEM_HANDLE_TYPE_DMABUF;
+ #[cfg(all(not(feature = "virgl_resource_map2"), target_os = "linux"))]
+@@ -931,38 +929,31 @@ impl VirtioGpu {
+             .ok_or(ErrInvalidResourceId)?;
+ 
+         let map_info = self.rutabaga.map_info(resource_id).map_err(|_| ErrUnspec)?;
++        // The blob's host address (virgl_renderer_resource_map, taken when it was created) is
++        // all hv_vm_map needs, whatever virglrenderer exports it as (shm, Metal heap, IOSurface).
+         let map_ptr = self.rutabaga.map_ptr(resource_id).map_err(|_| ErrUnspec)?;
++        let guest_addr = checked_blob_map_addr(
++            shm_region.guest_addr,
++            offset,
++            resource.size,
++            shm_region.size as u64,
++        )
++        .ok_or(ErrUnspec)?;
++        debug!(
++            "mapping: map_ptr={:x}, guest_addr={:x}, size={}",
++            map_ptr, guest_addr, resource.size
++        );
+ 
+-        if let Ok(export) = self.rutabaga.export_blob(resource_id) {
+-            if export.handle_type == RUTABAGA_MEM_HANDLE_TYPE_APPLE {
+-                let guest_addr = checked_blob_map_addr(
+-                    shm_region.guest_addr,
+-                    offset,
+-                    resource.size,
+-                    shm_region.size as u64,
+-                )
+-                .ok_or(ErrUnspec)?;
+-                debug!(
+-                    "mapping: map_ptr={:x}, guest_addr={:x}, size={}",
+-                    map_ptr, guest_addr, resource.size
+-                );
+-
+-                let (reply_sender, reply_receiver) = unbounded();
+-                self.map_sender
+-                    .send(WorkerMessage::GpuAddMapping(
+-                        reply_sender,
+-                        map_ptr,
+-                        guest_addr,
+-                        resource.size,
+-                    ))
+-                    .unwrap();
+-                if !reply_receiver.recv().unwrap() {
+-                    return Err(ErrUnspec);
+-                }
+-            } else {
+-                return Err(ErrUnspec);
+-            }
+-        } else {
++        let (reply_sender, reply_receiver) = unbounded();
++        self.map_sender
++            .send(WorkerMessage::GpuAddMapping(
++                reply_sender,
++                map_ptr,
++                guest_addr,
++                resource.size,
++            ))
++            .unwrap();
++        if !reply_receiver.recv().unwrap() {
+             return Err(ErrUnspec);
+         }
+ 
+diff --git a/src/rutabaga_gfx/src/virgl_renderer.rs b/src/rutabaga_gfx/src/virgl_renderer.rs
+index a2627ca..bb6656c 100644
+--- a/src/rutabaga_gfx/src/virgl_renderer.rs
++++ b/src/rutabaga_gfx/src/virgl_renderer.rs
+@@ -358,13 +358,17 @@ impl VirglRenderer {
+         Err(RutabagaError::Unsupported)
+     }
+ 
++    /// The host address of a mappable blob, mapped into the guest with hv_vm_map. Upstream
++    /// virglrenderer maps blobs with virgl_renderer_resource_map (QEMU on macOS does the same);
++    /// virgl_renderer_resource_get_map_ptr was only in slp's macOS fork.
+     #[cfg(target_os = "macos")]
+     fn map_ptr(&self, resource_id: u32) -> RutabagaResult<u64> {
+-        let mut map_ptr = 0;
+-        let ret = unsafe { virgl_renderer_resource_get_map_ptr(resource_id, &mut map_ptr) };
++        let mut map: *mut c_void = null_mut();
++        let mut size = 0u64;
++        let ret = unsafe { virgl_renderer_resource_map(resource_id, &mut map, &mut size) };
+         ret_to_res(ret)?;
+ 
+-        Ok(map_ptr)
++        Ok(map as u64)
+     }
+ 
+     fn query(&self, resource_id: u32) -> RutabagaResult<Resource3DInfo> {

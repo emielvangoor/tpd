@@ -1,0 +1,18 @@
+zink: a LINEAR modifier image takes a linear image's usage. Zink leaves INPUT_ATTACHMENT
+out of linear shared images (get_image_usage_for_feats), but the LINEAR modifier fallback
+asked with the bind flags alone, which lack PIPE_BIND_LINEAR. A driver without linear input
+attachments (KosmicKrisp under Venus) then refused every exportable image, so
+EGL_MESA_image_dma_buf_export returned fd -1 (Ghostty fell back to reading frames back).
+
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -748,7 +748,8 @@
+          VkImageCreateFlags saved_flags = ici->flags;
+          if (feats & VK_FORMAT_FEATURE_DISJOINT_BIT && util_format_get_num_planes(templ->format) > 1)
+             ici->flags |= VK_IMAGE_CREATE_DISJOINT_BIT;
+-         VkImageUsageFlags usage = get_image_usage_for_feats(screen, feats, templ, bind, &need_extended);
++         /* a LINEAR modifier image is linear: its usage is a linear image's */
++         VkImageUsageFlags usage = get_image_usage_for_feats(screen, feats, templ, bind | PIPE_BIND_LINEAR, &need_extended);
+          add_2d_view_flag(screen, templ, usage, &ici->flags);
+          assert(!need_extended);
+          if (try_usage_mutable(screen, ici, usage, DRM_FORMAT_MOD_LINEAR)) {

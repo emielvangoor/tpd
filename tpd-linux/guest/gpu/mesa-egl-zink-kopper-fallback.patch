@@ -1,0 +1,21 @@
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -703,6 +703,18 @@
+                disp->Options.Zink = EGL_TRUE;
+                success = _eglDriver.Initialize(disp);
+             }
++            /* tpd: Zink through kopper on the first Vulkan device, before falling back to a
++             * CPU renderer. Kopper presents with Vulkan WSI, so it needs no DRM device from the
++             * platform (a Wayland compositor without wl_drm or linux-dmabuf). The software
++             * path is taken internally only: Zink picks a CPU device for the
++             * LIBGL_ALWAYS_SOFTWARE environment variable, not for this option.
++             */
++            if (!success && disp->Options.Zink) {
++               disp->Options.ForceSoftware = EGL_TRUE;
++               success = _eglDriver.Initialize(disp);
++               if (!success)
++                  disp->Options.ForceSoftware = EGL_FALSE;
++            }
+             if (!success) {
+                disp->Options.Zink = EGL_FALSE;
+                disp->Options.ForceSoftware = EGL_TRUE;

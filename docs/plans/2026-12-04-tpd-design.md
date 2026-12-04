@@ -61,7 +61,7 @@ flowchart TB
   end
   G["Greeter (Wayland client, PAM)"] --> W
   SH["Shell: waybar, fuzzel, mako, foot (Linux programs, unchanged)"] --> W
-  VM["Linux VM (headless, libkrun): Linux apps, windows via waypipe over vsock; GPU Venus to MoltenVK"] --> W
+  VM["Linux VM (headless, libkrun): Linux apps, windows via waypipe over vsock; GPU Venus on KosmicKrisp"] --> W
   NA["Optional: Wayland apps compiled for macOS"] -.-> W
   MB["Bonus: Mac app bridge"] -.-> W
   O --- R --- W --- I
@@ -141,11 +141,14 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
    (`nix profile add nixpkgs#…`); the registry pins nixpkgs to the GPU drivers' revision, so apps
    and drivers share one glibc. The home directory is to be shared from macOS (virtiofs) so
    apps see the user's files. GPU: libkrun's virtio-gpu with Venus only, executed by
-   virglrenderer on MoltenVK; the guest's Mesa (Venus + Zink) comes from Nix with a 16 KiB
-   blob-alignment patch and is linked to `/run/opengl-driver`. Vulkan runs on the Apple GPU
-   ("Virtio-GPU Venus (Apple M4 Pro)"); presenting GPU frames and Zink need GPU memory export
-   (dma-buf), which the macOS renderer lacks (plan B stage 3). Until then apps render in
-   software. Clipboard and drag-and-drop need a small bridge between tpd and the VM. libkrun's
+   virglrenderer 1.3.0 (macOS patches of startergo's tap and OmacVM, render server as a thread)
+   on KosmicKrisp, Mesa's Vulkan driver on Metal, patched for transform feedback and RGB32 texel
+   buffers. The guest's Mesa (Venus + Zink, no software renderer) comes from Nix with its own
+   patches (third_party/README.md) and is linked to `/run/opengl-driver`: Vulkan 1.4 and OpenGL
+   4.6 / ES 3.2 run on the Apple GPU ("zink Vulkan 1.4(Virtio-GPU Venus (Apple M4 Pro)
+   (MESA_KOSMICKRISP))"), and GL textures export as dma-bufs (Metal heaps on the host). Apps
+   present through Vulkan WSI into wl_shm buffers (`MESA_VK_WSI_DEBUG=sw`), since tpd takes no
+   dma-bufs. Clipboard and drag-and-drop need a small bridge between tpd and the VM. libkrun's
    rutabaga cross-domain Wayland channel (zero-copy, ChromeOS style) replaces waypipe's copies
    (plan B).
 2. **Shell**: waybar, fuzzel, mako and foot, unchanged, in the Linux VM; tpd implements the
@@ -161,12 +164,11 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 
 Against the no-performance-hit rule, measured or known as of M5:
 
-- Linux apps render in software (llvmpipe) into shm buffers that waypipe copies to tpd. Venus
-  runs Vulkan on the Apple GPU, but its memory cannot be exported (no dma-buf from virglrenderer
-  on MoltenVK), so neither Zink (GL) nor presenting GPU frames works yet: GPU memory export to
-  IOSurfaces and zero-copy buffers (rutabaga cross-domain, IOSurface import) are required.
-  Measured: an idle Ghostty (blinking cursor, OpenGL on llvmpipe at scale 2) keeps the VM at
-  ~13% CPU, against 0.0% for the idle VM.
+- Linux apps render on the Apple GPU, but each presented frame is copied twice: Vulkan WSI reads
+  it back into a wl_shm buffer in the VM, and waypipe copies that to tpd. Zero-copy needs
+  rutabaga cross-domain and IOSurface import in tpd. Measured against a headless weston in a
+  dev VM (no waypipe): an idle Ghostty (blinking cursor, OpenGL 4.6 through Zink) costs ~1.5% CPU
+  on the host and 0% in the guest; on llvmpipe in tpd it kept the VM at ~13%.
 - Development only: tpd in a macOS guest reaches the host's Linux VM through TCP relays; on one
   Mac (M6) the vsock sockets connect directly.
 
