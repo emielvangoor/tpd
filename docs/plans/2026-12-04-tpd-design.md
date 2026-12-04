@@ -141,16 +141,28 @@ Each probe is a small root LaunchDaemon in a fresh clone, so its result decides 
 
 | Probe | Does | Decides |
 |---|---|---|
-| P1 | `dlopen` IOMobileFramebuffer, `GetMainDisplay`, swap a filled BGRA IOSurface | `iomfb` in the guest vs the `stream` backend |
+| P1 | `dlopen` IOMobileFramebuffer, `GetMainDisplay`, swap a filled BGRA IOSurface; second route: the private CoreDisplay/SkyLight/`CAWindowServer` functions Wawona's `framebufferd` uses (`iLand/docs/mode-b/baremetal-display-spi-25F80.md`) | `iomfb` in the guest vs `CAWindowServer` route vs the `stream` backend |
 | P2 | `MTLCopyAllDevices`, one render pass into an IOSurface; on failure read `iokit-open-user-client` sandbox denies | renderer in tpd vs in a user-session job |
-| P3 | run 10 minutes without WindowServer; implement the check-in or watchdog disable | watchdog strategy |
+| P3 | boot with WindowServer disabled and run 10 minutes; cover the kernel watchdog from boot (tpd checks in as the WindowServer job, or `iowatchdog-tools` Path B armed before WindowServer would start); then reboot with WindowServer re-enabled and confirm Aqua returns cleanly | watchdog strategy and safe enable/disable |
 | P4 | IOHIDManager seize of the guest keyboard/trackpad with a pre-seeded ListenEvent grant | guest input path |
 | P5 | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock | session bootstrap |
 
 ## Prior art
 
-Wawona (MIT, Rust) plans the same takeover ("Desktop Mode B": SIP off, WindowServer unloaded,
-niri/weston on a userspace DRM shim) and ships `iowatchdog-tools` and an IOSurface waypipe. Read
-it before writing P1/P3. MacWSBootingGuide is the reference IOMFB call sequence; Owl is the
-reference IOSurface buffer protocol; the Asahi DCP driver is the ground truth for display
-hardware.
+Wawona (MIT, Rust) ships a per-session takeover ("Desktop Mode B / Classic"): from a running Aqua
+session it covers the kernel watchdog, unloads WindowServer, and runs unmodified weston/niri on a
+userspace DRM shim injected with `DYLD_INSERT_LIBRARIES`, presenting through `framebufferd`.
+Logout restores Aqua. Its constraints differ from tpd's (App Store app first, unmodified Linux
+compositors, GUI-only setup), but its incidents apply directly:
+
+- Older builds unloaded WindowServer at login; this was removed after kernel panics around the
+  watchdog and Aqua restore (2026-08-20, 2026-08-23).
+- Their rule: never use sticky `launchctl disable` / `unload -w` on WindowServer ("same restore
+  panic class"). tpd's boot design uses exactly that, so P3 must prove the disable/enable cycle
+  in the VM before any real hardware.
+- `iowatchdog-tools` (Path B sticky disable ACK) is the known way to cover the watchdog.
+- Their planned "Path C" (WindowServer alive but parked, panel owned by the compositor, Cocoa apps
+  still talk to WindowServer) is the shape of tpd's M6 Mac app bridge.
+
+MacWSBootingGuide is the reference IOMFB call sequence; Owl is the reference IOSurface buffer
+protocol; the Asahi DCP driver is the ground truth for display hardware.
