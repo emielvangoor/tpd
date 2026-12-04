@@ -18,7 +18,9 @@ let package = Package(
         ),
         .executableTarget(name: "tpd-guestd", dependencies: ["TPDWire"]),
         .testTarget(name: "TPDWireTests", dependencies: ["TPDWire"]),
-        .executableTarget(name: "probe-iomfb"),
+        .target(name: "IOMFB"),
+        .executableTarget(name: "probe-iomfb", dependencies: ["IOMFB"]),
+        .executableTarget(name: "probe-metal", dependencies: ["IOMFB"]),
     ],
     swiftLanguageModes: [.v5]
 )

@@ -64,7 +64,11 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 ### Rendering and buffers
 
 - Smithay (`default-features = false`, `wayland_frontend` + `desktop`) on the pure-Rust
-  wayland-backend (kqueue on macOS); our own Metal `Renderer`/`Frame` implementation.
+  wayland-backend (kqueue on macOS); our own Metal `Renderer`/`Frame` implementation, running in
+  tpd itself (P2: a launchd daemon gets the Metal device without WindowServer).
+- Output: render into display-sized IOSurface-backed textures, present with IOMFB swaps paced by
+  IOMFB vsync notifications; `SwapEnd` does not block (P2), so pacing and buffer release are tpd's
+  job.
 - `wl_shm` for software clients (`shm_open(SHM_ANON)` on Darwin).
 - Zero-copy client buffers: an IOSurface protocol modelled on Owl's `zowl_iosurface_v1`, passing
   IOSurfaces as Mach send rights (`IOSurfaceCreateMachPort`), synchronized with
@@ -154,7 +158,7 @@ Each probe is a small root LaunchDaemon in a fresh clone, so its result decides 
 | Probe | Does | Decides |
 |---|---|---|
 | P1 ✅ | open the IOMobileFramebuffer service, swap a BGRA IOSurface onto layer 0 (`probe-iomfb`) | `iomfb` in the guest: works with and without WindowServer, no entitlement, no root needed |
-| P2 | `MTLCopyAllDevices`, one render pass into an IOSurface; on failure read `iokit-open-user-client` sandbox denies | renderer in tpd vs in a user-session job |
+| P2 ✅ | Metal render into IOSurface-backed textures from a launchd job, presented via IOMFB (`probe-metal`) | renderer in tpd: works as a daemon and as a user, with and without WindowServer; swaps need vsync pacing |
 | P3 | boot with WindowServer disabled and run 10 minutes; cover the kernel watchdog from boot (tpd checks in as the WindowServer job, or `iowatchdog-tools` Path B armed before WindowServer would start); then reboot with WindowServer re-enabled and confirm Aqua returns cleanly | watchdog strategy and safe enable/disable |
 | P4 | IOHIDManager seize of the guest keyboard/trackpad with a pre-seeded ListenEvent grant | guest input path |
 | P5 | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock | session bootstrap |
