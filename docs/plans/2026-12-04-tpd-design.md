@@ -2,20 +2,29 @@
 
 ## Problem
 
-The macOS window manager does not fit a keyboard-driven tiling workflow. The goal is an
-Omarchy/Hyprland-class desktop running natively on Apple Silicon, replacing the macOS
-desktop entirely: no Finder, Dock, menu bar, loginwindow or WindowServer pixel is ever drawn.
+The macOS window manager does not fit a keyboard-driven tiling workflow. The goal is a tiling
+Wayland desktop on Apple Silicon that replaces the macOS desktop entirely (no Finder, Dock, menu
+bar, loginwindow or WindowServer pixel is ever drawn) and runs Linux applications.
 
-Wayland is the plumbing: by speaking the protocol we inherit toolkits (GTK4, Qt6), terminals,
-bars and launchers, and spend our effort on the display server and the experience.
+- **Display server and compositor are ours and native**: tpd runs directly on macOS, owns the
+  panel (IOMFB), the GPU (Metal) and input. No VM is involved in anything you see.
+- **Linux applications run in one headless Linux VM**: no desktop of its own; each app's window
+  is forwarded over Wayland and appears in tpd as an ordinary native window. The VM's overhead
+  (memory, GPU through Venus) is accepted in exchange for running any Linux app unchanged; this is
+  the ChromeOS/Crostini model.
+- **Hyprland is not a goal.** tpd provides the tiling experience itself; porting Hyprland is a
+  possible extra, not on the plan.
+- **macOS apps are a bonus**, not a requirement.
 
 ## Decisions
 
 | Decision | Choice |
 |---|---|
-| Paradigm | Omarchy/Hyprland semantics: dwindle/master tiling, workspaces, keybinds, layer-shell shell |
+| Paradigm | Keyboard-driven tiling (dwindle/master), workspaces, keybinds, layer-shell shell; Hyprland-like UX, implemented by tpd |
 | Takeover depth | Replace WindowServer and loginwindow; tpd is the display server from boot |
-| App support | Linux/Wayland apps first; macOS apps via a bridge in a later phase |
+| Linux apps | One headless Linux VM (libkrun) started at login; app windows forwarded to tpd with waypipe over vsock; launching an app from tpd runs it in the VM transparently |
+| Native apps | Optional: Wayland clients compiled for macOS run natively in tpd |
+| macOS apps | Bonus, later: Mac app bridge |
 | Development | macOS guest VMs driven by our own Virtualization.framework harness |
 | Language | Rust, Smithay for the Wayland protocol layer |
 
@@ -35,9 +44,9 @@ flowchart TB
   end
   G["Greeter (Wayland client, PAM)"] --> W
   SH["Shell: bar, launcher, notifications, lock (Rust, smithay-client-toolkit)"] --> W
-  NA["Darwin-native Wayland apps"] --> W
-  VM["Linux VM: libkrun, waypipe over vsock, Venus to MoltenVK"] --> W
-  MB["Mac app bridge: headless WindowServer to CGVirtualDisplay"] -.-> W
+  VM["Linux VM (headless, libkrun): Linux apps, windows via waypipe over vsock; GPU Venus to MoltenVK"] --> W
+  NA["Optional: Wayland apps compiled for macOS"] -.-> W
+  MB["Bonus: Mac app bridge"] -.-> W
   O --- R --- W --- I
   W --- LY
 ```
@@ -94,17 +103,22 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 
 ### Application lanes
 
-1. **Darwin-native Wayland clients**: libwayland + epoll-shim, Qt6 qtwayland (macOS is an
-   allowed platform), terminals and C clients such as mako. GTK4 needs its Darwin Wayland gate
-   patched. Toolchain recipes from Wawona's `wwn-toolchain`.
+1. **Linux apps (primary)**: one headless Linux VM on libkrun/krunkit, booted at login. Its
+   home directory is shared from macOS (virtiofs), so apps see the user's files. Each app's
+   Wayland connection goes through `waypipe` (Darwin port: `waypipe-darwin` or Wawona
+   `wwn-waypipe`) over vsock (krunkit's `virtio-vsock,socketURL=` unix socket) into tpd, so every
+   app window is an individual tpd window. tpd's launcher starts Linux apps inside the VM.
+   GPU via Venus to MoltenVK (krunkit ≥ 1.3.2, libkrun ≥ 1.19.6, patched guest Mesa): fine for
+   browsers and editors, slower for heavy 3D. Clipboard and drag-and-drop need a small bridge
+   between tpd and the VM. libkrun's rutabaga cross-domain Wayland channel (zero-copy, ChromeOS
+   style) is a later optimization over waypipe's copies.
 2. **Own shell**: bar, launcher, notifications and lock written in Rust on
-   smithay-client-toolkit, because waybar and walker have no Darwin ports.
-3. **Linux binaries**: krunkit/libkrun on the host; `waypipe` (Darwin port: `waypipe-darwin` or
-   Wawona `wwn-waypipe`) bridged through krunkit's `virtio-vsock,socketURL=` unix socket into
-   tpd; GPU via Venus to MoltenVK (krunkit ≥ 1.3.2, libkrun ≥ 1.19.6, patched guest Mesa).
-   libkrun's rutabaga cross-domain Wayland channel is an experiment for later.
-4. **macOS apps** (later phase): a headless WindowServer rendering into CGVirtualDisplay
-   displays, captured as IOSurfaces and composited by tpd, with input injected back.
+   smithay-client-toolkit, running natively.
+3. **Wayland apps compiled for macOS (optional)**: libwayland + epoll-shim, Qt6 qtwayland
+   (macOS is an allowed platform), terminals and small C clients. GTK4 needs its Darwin Wayland
+   gate patched. Toolchain recipes from Wawona's `wwn-toolchain`.
+4. **macOS apps (bonus)**: a WindowServer kept alive but parked, or a headless one rendering into
+   CGVirtualDisplay displays, captured as IOSurfaces and composited by tpd.
 
 ## Development harness: `tpdvm`
 
@@ -142,14 +156,15 @@ over the network. Prior art to read: Tart `Sources/tart/VM.swift` and `Platform/
 
 | # | Milestone | Proves |
 |---|---|---|
-| M0 | `tpdvm` boots a golden guest: SIP off, SSH, vsock exec, clone reset | harness |
-| P | Probes in the guest with WindowServer + loginwindow disabled (below) | the takeover premises |
-| M1 | tpd `nested` on host: a terminal running, dwindle tiling, workspaces, keybinds | Wayland core + layout |
-| M2 | tpd as LaunchDaemon in the guest, `iomfb` backend, headless Metal, greeter login into `user/<uid>` | takeover from boot |
-| M3 | own bar, launcher and notifications via layer-shell; hyprland-style config file | Omarchy feel |
-| M4 | Firefox from an Arch guest via krunkit + waypipe | Linux binary lane |
-| M5 | `iomfb` + IOHID backends on a dedicated Mac: modes, hotplug, brightness, trackpad | bare metal |
-| M6 | Mac app bridge | macOS apps |
+| M0 ✅ | `tpdvm` boots a golden guest: SIP off, SSH, vsock exec, clone reset | harness |
+| P | Probes in the guest (below) | the takeover premises |
+| M1 | tpd shows Wayland windows: minimal compositor on the `iomfb` backend in the guest, a Wayland client on screen | Wayland core + output |
+| M2 | Input: keyboard and trackpad into tpd and its clients | input path (P4) |
+| M3 | Usable session: tiling, workspaces, keybinds, own bar and launcher | the desktop |
+| M4 | Linux VM lane: headless libkrun VM at login, Firefox from the VM as a tpd window via waypipe. During development libkrun runs on the host (macOS guests have no nested virtualization) and waypipe reaches the guest's tpd over the network | Linux apps |
+| M5 | Boot straight into tpd: LaunchDaemon, WindowServer/loginwindow removed, greeter login into `user/<uid>` | takeover from boot (P3, P5) |
+| M6 | Real hardware: `iomfb` + IOHID on a dedicated Mac: modes, hotplug, brightness, sleep | bare metal |
+| M7 | Mac app bridge | bonus |
 
 ### Probes
 
@@ -159,9 +174,10 @@ Each probe is a small root LaunchDaemon in a fresh clone, so its result decides 
 |---|---|---|
 | P1 ✅ | open the IOMobileFramebuffer service, swap a BGRA IOSurface onto layer 0 (`probe-iomfb`) | `iomfb` in the guest: works with and without WindowServer, no entitlement, no root needed |
 | P2 ✅ | Metal render into IOSurface-backed textures from a launchd job, presented via IOMFB (`probe-metal`) | renderer in tpd: works as a daemon and as a user, with and without WindowServer; swaps need vsync pacing |
-| P3 | boot with WindowServer disabled and run 10 minutes; cover the kernel watchdog from boot (tpd checks in as the WindowServer job, or `iowatchdog-tools` Path B armed before WindowServer would start); then reboot with WindowServer re-enabled and confirm Aqua returns cleanly | watchdog strategy and safe enable/disable |
-| P4 | IOHIDManager seize of the guest keyboard/trackpad with a pre-seeded ListenEvent grant | guest input path |
+| P3 (in progress) | boot without WindowServer for 10+ minutes; cover the kernel watchdog; reboot with WindowServer back and confirm Aqua returns cleanly. So far: a non-sticky boot job (`launchctl bootout` of WindowServer and loginwindow, ~5 s after kernel start) runs without panic, but WindowServer still starts briefly first (on demand, via loginwindow's lookup), and the guest busy-loops (`AppleVirtualPlatformHIDBridge` ~190% CPU, launchd ~85%) because WindowServer also hosts `com.apple.iohideventsystem` | watchdog strategy, safe enable/disable, which WindowServer-hosted services tpd must provide |
+| P4 | IOHIDManager seize of the guest keyboard/trackpad with a pre-seeded ListenEvent grant; whether tpd must host `com.apple.iohideventsystem` | guest input path |
 | P5 | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock | session bootstrap |
+| P6 | on real hardware (a macOS guest cannot nest a VM): start a libkrun Linux VM from a process with WindowServer gone and forward one Wayland client over waypipe | Linux VM lane works without WindowServer |
 
 ## Prior art
 
