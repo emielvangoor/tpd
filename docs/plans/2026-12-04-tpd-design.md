@@ -102,21 +102,28 @@ identical everywhere.
 
 ## Development harness: `tpdvm`
 
-A Swift CLI on Virtualization.framework, built from day one.
+A Swift package in `tpdvm/` on Virtualization.framework: the `tpdvm` host CLI, the `tpd-guestd`
+guest agent and the `TPDWire` frame protocol they share. Golden-image runbook:
+`docs/m0-golden.md`.
 
 | Command | Purpose |
 |---|---|
-| `tpdvm create --ipsw <file>` | install a macOS guest |
-| `tpdvm golden` | boot recovery (`startUpFromMacOSRecovery`), automate `csrutil disable` + `bputil` reduced security via keystrokes, then enable SSH, seed TCC, disable WindowServer/loginwindow, install tpd |
-| `tpdvm run [--clone]` | boot a fresh clone: APFS `clonefile` of disk image, aux storage (`nvram.bin`), hardware model and machine ID as one set |
-| `tpdvm view` | host window on the guest's paravirtualized display (and the `stream` viewer if that backend is needed) |
-| `tpdvm test <scenario>` | boot clone, wait for first frame, capture frames, assert, tear down |
+| `tpdvm ipsw` | download the latest restore image the host supports into `~/.tpd/ipsw` |
+| `tpdvm create <name> --ipsw <file>` | install a macOS guest into `~/.tpd/vms/<name>` |
+| `tpdvm run <name> [--recovery] [--headless] [--clone]` | boot in a window (or headless); `--clone` boots a throwaway APFS clone deleted on stop |
+| `tpdvm exec <name> -- <cmd>` | run a command as root in the guest through tpd-guestd over vsock; streams output, returns its exit status |
+| `tpdvm clone <src> <dst>` / `rm` / `list` | clone (disk, aux storage, hardware model, config; fresh machine ID and MAC), delete, list |
+| `tpdvm test <scenario>` | planned with the probes: boot clone, run a probe, capture frames, assert, tear down |
+
+Golden provisioning is a runbook plus `guest/provision.sh` (run through `tpdvm exec`): Setup
+Assistant and `csrutil disable` in Recovery are done by hand once per golden image.
 
 Devices: `VZMacOSVirtualMachine`; `VZMacGraphicsDeviceConfiguration` (guest Metal, recovery and
 IOMFB display); `VZMacKeyboardConfiguration` + `VZMacTrackpadConfiguration` (guest HID through
 `AppleVirtualPlatformHIDBridge`); `VZVirtioSocketDevice` for control (guest AF_VSOCK; blocking
-I/O, chunked frames and acks because of a macOS 26 guest bug past ~5 MiB); a virtio console
-captured to a log; save/restore of VM state (host macOS 14+).
+I/O and frames of at most 64 KiB because of a macOS 26 guest bug past ~5 MiB on non-blocking
+writes); a virtio console captured to `console.log`; the read-only share `~/.tpd/share`
+automounted at `/Volumes/My Shared Files`.
 
 Budget: at most two macOS guests run at once, so one test guest plus one spare. macOS guests
 have no nested virtualization, so libkrun runs on the host and waypipe reaches the guest's tpd
