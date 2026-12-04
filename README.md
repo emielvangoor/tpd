@@ -5,12 +5,11 @@
 tpd replaces WindowServer and loginwindow. It owns the display, the GPU and the input devices
 itself, logs users in, and shows one fullscreen window: a Hyprland desktop running in a Linux VM on
 the same machine, rendered on the Mac's GPU. No Finder, Dock, menu bar or macOS login screen is
-ever drawn. The goal is Omarchy, the Hyprland-based setup, on MacBooks that Asahi Linux does not
-support.
+ever drawn. The goal is a Hyprland desktop on MacBooks that Asahi Linux does not support.
 
-![Hyprland with the Noctalia shell and Ghostty, shown by tpd](docs/screenshots/desktop.png)
+![Hyprland with Ghostty, shown by tpd](docs/screenshots/desktop.png)
 
-*Hyprland 0.57 with the Noctalia shell and Ghostty, running in the Linux VM and shown fullscreen
+*Hyprland 0.57 with Ghostty, running in the Linux VM and shown fullscreen
 by tpd in a macOS guest without WindowServer. Everything is rendered on the Mac's GPU.*
 
 > **Status: development, in VMs only.** Everything here runs in a macOS *guest* VM driven by our
@@ -29,7 +28,7 @@ flowchart LR
   end
   subgraph VM["Linux VM (Alpine + Nix)"]
     H["Hyprland (nested Wayland backend)"]
-    A["Ghostty, Noctalia, Firefox, …"]
+    A["Ghostty, Firefox, …"]
     Z["Mesa: Zink (OpenGL 4.6) on Venus (Vulkan)"]
   end
   A -- "dma-bufs" --> H
@@ -70,14 +69,13 @@ flowchart LR
 | Boot straight into tpd, login screen, real macOS user session, logout | ✅ ([M5](docs/milestones/m5.md)) |
 | Hyprland 0.57 nested in tpd, rendered at the panel's scale | ✅ |
 | OpenGL 4.6 / ES 3.2 and Vulkan 1.4 in the VM on the Apple GPU (M4 Pro) | ✅ |
-| Ghostty and Noctalia (desktop shell) in Hyprland on the GPU; Firefox (Alpine's build, which renders on the CPU) | ✅ |
+| Ghostty in Hyprland on the GPU; Firefox (Alpine's build, which renders on the CPU) | ✅ |
 | Apps present to Hyprland as GPU dma-bufs, no read-back | ✅ |
 | Apps installed with Nix (`nix profile add nixpkgs#…`) share the GPU drivers' glibc | ✅ |
-| Idle Linux VM with Hyprland and Noctalia | ~0.3% host CPU |
+| Idle Linux VM with Hyprland | ~0.3% host CPU |
 | Hyprland's output to tpd without a copy (cross-domain, Metal memory) | stage 4 |
 | Real hardware: internal panel, keyboard and trackpad, sleep | stage 4 |
 | "tpd now": take over a running Mac until the next reboot | stage 5 |
-| Omarchy's own configs, themes and keybinds | stage 6 |
 
 ![GPU-rendered apps in nested Hyprland](docs/screenshots/gpu-apps.png)
 
@@ -134,7 +132,7 @@ The golden macOS guest every clone starts from is built once per macOS version
 |---|---|
 | `make deploy` | build and install tpd into the running guest (restarts tpd) |
 | `make linux` | restart the Linux VM and wire it to the guest (restarts tpd) |
-| `make linux-image` | rebuild the Linux VM image: Alpine, Nix, the patched Mesa, Hyprland, Noctalia (~20–30 min) |
+| `make linux-image` | rebuild the Linux VM image: Alpine, Nix, the patched Mesa, Hyprland (~20–30 min) |
 | `make app APP=…` | start an app in the session's Hyprland |
 | `make log` / `make status` | tpd's log, guest and VM state |
 | `make check` | clippy and all tests |
@@ -151,7 +149,6 @@ image rebuild starts the VM from scratch.
 [OmacVM](https://github.com/gillesgoetsch/OmacVM)'s runtime patches,
 [Mesa](https://gitlab.freedesktop.org/mesa/mesa) (KosmicKrisp, Venus, Zink),
 [waypipe-darwin](https://github.com/J-x-Z/waypipe-darwin), [Hyprland](https://hypr.land),
-[Noctalia](https://github.com/noctalia-dev/noctalia), [Omarchy](https://omarchy.org),
 [MacWSBootingGuide](https://github.com/khanhduytran0/MacWSBootingGuide) (IOMobileFramebuffer),
 Wawona and [Asahi Linux](https://asahilinux.org) for what they documented about Apple's display
 stack.

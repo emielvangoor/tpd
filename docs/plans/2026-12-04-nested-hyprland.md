@@ -1,24 +1,24 @@
-# tpd plan B: Omarchy on a Mac through nested Hyprland
+# tpd plan B: Hyprland on a Mac, nested
 
 Supersedes the desktop parts of `2026-12-04-tpd-design.md` (decisions, architecture, application
 lanes, milestones M6/M7). Its takeover, session and probe results stay valid.
 
 ## Goal
 
-Omarchy (Hyprland, waybar, walker, mako, its themes and keybinds), unchanged, as the desktop of an
-Apple Silicon MacBook that Asahi Linux does not support. tpd stops being the window manager and
-becomes the thin host underneath: the display, input, login and the Linux VM.
+Hyprland as the desktop of an Apple Silicon MacBook that Asahi Linux does not support. tpd stops
+being the window manager and becomes the thin host underneath: the display, input, login and the
+Linux VM.
 
 **Purpose: macOS is the bare-metal hypervisor, nothing more.** It keeps the hardware drivers and
 the hypervisor; WindowServer, loginwindow and the Aqua session are gone, and Linux runs on top as
 close to bare metal as possible. Not this project: tpd as a fullscreen app on a running
-WindowServer. That is functionally Parallels with Omarchy, whatever it saves in SIP or effort.
+WindowServer. That is functionally Parallels with Hyprland, whatever it saves in SIP or effort.
 
 ## Decisions
 
 | Decision | Choice |
 |---|---|
-| Desktop | Hyprland runs nested in the Linux VM as one fullscreen Wayland client of tpd; it manages every Linux app. Omarchy's configuration is used as-is |
+| Desktop | Hyprland runs nested in the Linux VM as one fullscreen Wayland client of tpd; it manages every Linux app, configured by the image's `hyprland.lua` |
 | tpd's role | Display (IOMobileFramebuffer + Metal), input (IOHID), login (greeter, tpd-session), the Linux VM's lifecycle, and showing Hyprland's output fullscreen |
 | macOS apps | Dropped: no Mac app bridge (old M7). Only Linux apps |
 | Takeover | Two modes: persistent (`takeover.sh on`, boot straight into tpd) and a one-shot "tpd now" that boots out WindowServer and loginwindow from a running Mac and changes nothing on disk, so a reboot returns to macOS. SIP off is inherent to both: it is what removing WindowServer requires. `amfi_get_out_of_my_way=1` is not inherent and is to be removed (probe P7) |
@@ -31,7 +31,7 @@ WindowServer. That is functionally Parallels with Omarchy, whatever it saves in 
 ```mermaid
 flowchart LR
   subgraph VM["Linux VM (libkrun, Alpine + Nix)"]
-    APPS["ghostty, Firefox, walker, waybar, mako …"] --> H["Hyprland (nested Wayland backend)"]
+    APPS["Ghostty, Firefox, …"] --> H["Hyprland (nested Wayland backend)"]
     H --> GL["Zink (GLES) → Venus (Vulkan), patched Mesa"]
   end
   GL -- "virtio-gpu: Vulkan on the Mac GPU via KosmicKrisp" --> GPU["Apple GPU"]
@@ -54,7 +54,7 @@ flowchart LR
   CPU drops from 12% to 2% against `wl_shm` presentation). Open: handing Hyprland's output to tpd
   without a copy (cross-domain, stage 4); in development waypipe carries every frame of it.
 - **Nix**: multi-user Nix in Alpine (daemon started by init, `nixbld` users), a registry pin so
-  apps, Hyprland and the GPU drivers share one nixpkgs revision and glibc. Hyprland and Omarchy's
+  apps, Hyprland and the GPU drivers share one nixpkgs revision and glibc. Hyprland and its
   programs come from nixpkgs.
 - **Buffers**: Hyprland's nested backend (aquamarine's Wayland backend) requires
   `zwp_linux_dmabuf_v1` version 4 with a main device and `wl_compositor` version 6 from its
@@ -79,13 +79,10 @@ flowchart LR
 | 3 ✅ (guest) | GPU memory export: Venus device memory exported (Metal heaps on the host); the guest gets dma_buf external memory and DRM modifiers; Zink accepts Venus | Zink runs on Venus in the guest: OpenGL 4.6 / ES 3.2 (`eglinfo`), Ghostty on GL; GL textures export as dma-bufs. Host-side hand-over to tpd moves to stage 4 |
 | 4 | M6, real hardware: tpd on a dedicated Mac, the Linux VM on the same machine, cross-domain carrying the exported buffers to tpd | GPU-rendered Hyprland on the internal panel with no copy; built-in keyboard and trackpad; sleep and wake; no watchdog panic |
 | 5 | "tpd now" one-shot takeover | from a logged-in Mac, one command reaches the tpd greeter; a reboot restores macOS |
-| 6 | Omarchy | Omarchy's configs, themes and keybinds run unchanged |
 | P7 | Without `amfi_get_out_of_my_way`: drop the console user from tpd-session, or have configd write it without a restricted entitlement on our side | AMFI stays enforcing; with the console user gone, idle CPU must stay at 0.0% for 10 min. The audiomxd/launchd/configd retry loops (~110% CPU) the console user fixed must not return: each loop gets a root fix or P7 fails and the boot-arg stays |
 
 ## Risks
 
-- Hyprland 0.57 configures in Lua (`hyprland.lua`); Omarchy's hyprlang configs need porting or
-  an older Hyprland (stage 6).
 - Zero-copy hand-over (stage 4): Venus memory is exported as Metal heaps on the host; tpd has to
   scan out from them (or IOSurfaces made from them) through cross-domain. Until then each frame is
   read back into shared memory in the VM.

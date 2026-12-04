@@ -30,11 +30,10 @@ jq '{version: 2, flakes: [{from: {type: "indirect", id: "nixpkgs"}, to: .nodes.n
 # The legacy CLI (nix-shell -p, <nixpkgs>) resolves through the same pin.
 echo "nix-path = nixpkgs=flake:nixpkgs" >>/etc/nix/nix.conf
 # The desktop, from the same nixpkgs (one glibc, so all of it loads the Nix-built Venus driver):
-# Hyprland (patched) and its shell Noctalia (/etc/tpd-linux/gpu), the terminal and launcher, and
-# waypipe, which reads Hyprland's GPU buffers (DMABUFs) through Vulkan.
+# Hyprland (patched, /etc/tpd-linux/gpu#hyprland), its terminal and launcher, and waypipe, which
+# reads Hyprland's GPU buffers (DMABUFs) through Vulkan.
 nix profile add --option sandbox false --profile /nix/var/nix/profiles/default \
-    path:/etc/tpd-linux/gpu#hyprland path:/etc/tpd-linux/gpu#noctalia \
-    nixpkgs#ghostty nixpkgs#fuzzel nixpkgs#waypipe
+    path:/etc/tpd-linux/gpu#hyprland nixpkgs#ghostty nixpkgs#fuzzel nixpkgs#waypipe
 # The builds' toolchains (LLVM, clang, rustc, …: several GB) are not part of the closures.
 nix store gc
 echo "tpd-linux: provisioned $(apk info | wc -l) packages, $(nix --version), nixpkgs $(jq -r .nodes.nixpkgs.locked.rev /etc/tpd-linux/gpu/flake.lock)"

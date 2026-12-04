@@ -1,17 +1,10 @@
 {
-  description = "tpd-linux: the GPU drivers (Venus, Zink) and the desktop tpd shows (Hyprland, Noctalia)";
+  description = "tpd-linux: the GPU drivers (Venus, Zink) and Hyprland, the desktop tpd shows";
 
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # The desktop shell (bar, launcher, notifications, panels), built from the drivers' nixpkgs.
-    noctalia = {
-      url = "github:noctalia-dev/noctalia/v5.6.0";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-  };
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs =
-    { nixpkgs, noctalia, ... }:
+    { nixpkgs, ... }:
     let
       pkgs = nixpkgs.legacyPackages.aarch64-linux;
     in
@@ -46,7 +39,5 @@
           patches = (old.patches or [ ]) ++ [ ./aquamarine-wayland-buffer-scale.patch ];
         });
       };
-
-      packages.aarch64-linux.noctalia = noctalia.packages.aarch64-linux.default;
     };
 }
