@@ -1,5 +1,5 @@
 {
-  description = "tpd-linux GPU drivers: Venus (Vulkan on the Mac GPU) and Zink (OpenGL on Venus)";
+  description = "tpd-linux GPU drivers: Venus (Vulkan on the Mac GPU), Zink and llvmpipe (OpenGL)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -10,11 +10,15 @@
     in
     {
       # Linked to /run/opengl-driver, where Nix-built apps look for their GPU drivers. Only what
-      # the VM's virtio-gpu can run, so the one Mesa build that is not in the binary cache stays
-      # small.
+      # the VM can run, so the one Mesa build that is not in the binary cache stays small: Venus
+      # (Vulkan on the Mac GPU), Zink (OpenGL on Venus, once Venus memory can be exported as
+      # dma-buf) and llvmpipe, which renders OpenGL in software until then.
       packages.aarch64-linux.default =
         (pkgs.mesa.override {
-          galliumDrivers = [ "zink" ];
+          galliumDrivers = [
+            "zink"
+            "llvmpipe"
+          ];
           vulkanDrivers = [ "virtio" ];
           vulkanLayers = [ ];
         }).overrideAttrs

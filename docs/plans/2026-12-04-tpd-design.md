@@ -165,6 +165,8 @@ Against the no-performance-hit rule, measured or known as of M5:
   runs Vulkan on the Apple GPU, but its memory cannot be exported (no dma-buf from virglrenderer
   on MoltenVK), so neither Zink (GL) nor presenting GPU frames works yet: GPU memory export to
   IOSurfaces and zero-copy buffers (rutabaga cross-domain, IOSurface import) are required.
+  Measured: an idle Ghostty (blinking cursor, OpenGL on llvmpipe at scale 2) keeps the VM at
+  ~13% CPU, against 0.0% for the idle VM.
 - Development only: tpd in a macOS guest reaches the host's Linux VM through TCP relays; on one
   Mac (M6) the vsock sockets connect directly.
 
