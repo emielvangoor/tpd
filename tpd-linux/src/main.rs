@@ -41,7 +41,7 @@ const GUEST_FILES: [(&str, &str); 12] = [
     ("hyprland.lua", include_str!("../guest/hyprland.lua")),
     ("gpu-flake.nix", include_str!("../guest/gpu/flake.nix")),
     ("mesa-venus-blob-alignment.patch", include_str!("../guest/gpu/mesa-venus-blob-alignment.patch")),
-    ("mesa-egl-zink-kopper-fallback.patch", include_str!("../guest/gpu/mesa-egl-zink-kopper-fallback.patch")),
+    ("mesa-wsi-wayland-native-usage.patch", include_str!("../guest/gpu/mesa-wsi-wayland-native-usage.patch")),
     ("mesa-zink-linear-modifier-usage.patch", include_str!("../guest/gpu/mesa-zink-linear-modifier-usage.patch")),
     ("mesa-zink-kopper-window-destroyed.patch", include_str!("../guest/gpu/mesa-zink-kopper-window-destroyed.patch")),
     ("aquamarine-wayland-buffer-scale.patch", include_str!("../guest/gpu/aquamarine-wayland-buffer-scale.patch")),

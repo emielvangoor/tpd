@@ -49,9 +49,10 @@ flowchart LR
 - **GPU memory export (guest side done)**: Venus offers `VK_KHR_external_memory_fd`,
   `VK_EXT_external_memory_dma_buf` and `VK_EXT_image_drm_format_modifier` (LINEAR), emulated on
   the host by Metal heap export; Zink exports GL textures as dma-bufs
-  (`EGL_MESA_image_dma_buf_export`). Open: handing that memory to tpd without a copy
-  (cross-domain, stage 4). Until then apps present through wl_shm (`MESA_VK_WSI_DEBUG=sw`), one
-  read-back per frame.
+  (`EGL_MESA_image_dma_buf_export`). Apps inside Hyprland present their windows to it as
+  dma-bufs, rendered on the GPU in place (no read-back; with a fullscreen animation Hyprland's
+  CPU drops from 12% to 2% against `wl_shm` presentation). Open: handing Hyprland's output to tpd
+  without a copy (cross-domain, stage 4); in development waypipe carries every frame of it.
 - **Nix**: multi-user Nix in Alpine (daemon started by init, `nixbld` users), a registry pin so
   apps, Hyprland and the GPU drivers share one nixpkgs revision and glibc. Hyprland and Omarchy's
   programs come from nixpkgs.

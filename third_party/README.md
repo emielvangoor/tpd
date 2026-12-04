@@ -90,9 +90,12 @@ plus:
   aligned to 1 and `vkCreateInstance` failed with `VK_ERROR_OUT_OF_HOST_MEMORY`
   ([krunkit#114](https://github.com/libkrun/krunkit/issues/114)). The patch defaults the alignment
   to 16 KiB; a kernel that reports it still overrides it.
-- `mesa-egl-zink-kopper-fallback.patch`: on a Wayland compositor without `wl_drm` or dma-buf
-  (tpd), EGL reached Zink only through DRI and so fell back to a CPU renderer. It now tries Zink
-  through kopper first, which presents through Vulkan WSI (`wl_shm` with `MESA_VK_WSI_DEBUG=sw`).
+- `mesa-wsi-wayland-native-usage.patch`: the Wayland WSI advertised storage, input attachment and
+  feedback-loop swapchain usage regardless of the dma-buf modifiers that native images get. Zink
+  asks for what is advertised, and LINEAR (the only modifier the host emulates) has no input
+  attachments on KosmicKrisp, so every Zink window failed on the dma-buf path and apps had to copy
+  each frame into `wl_shm` (`MESA_VK_WSI_DEBUG=sw`). Those usages are now advertised only where
+  every surface format has an offered modifier allowing them; Zink renders into the dma-buf.
 - `mesa-zink-linear-modifier-usage.patch`: Zink's LINEAR modifier fallback asked for
   `INPUT_ATTACHMENT`, which Zink itself leaves out of linear shared images and KosmicKrisp cannot
   give a linear image, so every such image was refused: `EGL_MESA_image_dma_buf_export` returned

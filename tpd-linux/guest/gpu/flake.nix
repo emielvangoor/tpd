@@ -29,7 +29,7 @@
           (old: {
             patches = old.patches ++ [
               ./mesa-venus-blob-alignment.patch
-              ./mesa-egl-zink-kopper-fallback.patch
+              ./mesa-wsi-wayland-native-usage.patch
               ./mesa-zink-linear-modifier-usage.patch
               ./mesa-zink-kopper-window-destroyed.patch
             ];

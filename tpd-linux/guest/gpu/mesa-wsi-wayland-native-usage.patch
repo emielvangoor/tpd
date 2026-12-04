@@ -1,0 +1,108 @@
+vulkan/wsi/wayland: advertise only the swapchain usage a native dma-buf image can have. With
+explicit modifiers a swapchain image gets a modifier the compositor offers, and creation fails
+("Failed to find a supported modifier") when none allows the usage. The surface advertised
+storage, input attachment and feedback loop regardless; Zink asks for what is advertised, and on
+Venus over KosmicKrisp (no linear input attachments) every Zink window failed on the dma-buf
+path. Those usages are now advertised only where every surface format has an offered modifier
+that allows them.
+
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -1899,6 +1899,69 @@
+    return display->fifo_manager ? WSI_WL_DEFAULT_NUM_IMAGES : WSI_WL_BUMPED_NUM_IMAGES;
+ }
+ 
++static bool
++wsi_wl_modifier_allows_usage(const struct wsi_device *wsi_device, VkFormat format,
++                             uint64_t modifier, VkImageUsageFlags usage)
++{
++   VkPhysicalDeviceImageDrmFormatModifierInfoEXT mod_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
++      .drmFormatModifier = modifier,
++      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++   };
++   VkPhysicalDeviceImageFormatInfo2 format_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++      .pNext = &mod_info,
++      .format = format,
++      .type = VK_IMAGE_TYPE_2D,
++      .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
++      .usage = usage,
++   };
++   VkImageFormatProperties2 format_props = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++   };
++   return wsi_device->GetPhysicalDeviceImageFormatProperties2(wsi_device->pdevice, &format_info,
++                                                              &format_props) == VK_SUCCESS;
++}
++
++/* With explicit modifiers a swapchain image gets a modifier the compositor offers for its
++ * format (wsi_configure_native_image), and swapchain creation fails if none allows the usage.
++ * So the usage beyond presenting (storage, input attachment, feedback loop) is advertised only
++ * where every surface format has such a modifier: a driver may allow it on none (Venus on
++ * KosmicKrisp has no linear input attachments), and an app that asks for what the surface
++ * advertises would get no swapchain. */
++static VkImageUsageFlags
++wsi_wl_native_image_usage(const struct wsi_device *wsi_device,
++                          struct wsi_wl_display *display,
++                          VkImageUsageFlags usage)
++{
++   if (wsi_device->sw || !display->wl_dmabuf || !wsi_device->supports_modifiers)
++      return usage;
++
++   const VkImageUsageFlags present_usage =
++      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
++      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++   VkImageUsageFlags extra = usage & ~present_usage;
++
++   struct wsi_wl_format *f;
++   u_vector_foreach(f, &display->formats) {
++      /* the formats the surface offers (wsi_wl_surface_get_formats) with explicit modifiers */
++      if (!(f->flags & WSI_WL_FMT_ALPHA) || !(f->flags & WSI_WL_FMT_OPAQUE) ||
++          !u_vector_length(&f->modifiers))
++         continue;
++      VkImageUsageFlags allowed = 0;
++      uint64_t *modifier;
++      u_vector_foreach(modifier, &f->modifiers) {
++         u_foreach_bit(bit, extra & ~allowed) {
++            if (wsi_wl_modifier_allows_usage(wsi_device, f->vk_format, *modifier,
++                                             present_usage | BITFIELD_BIT(bit)))
++               allowed |= BITFIELD_BIT(bit);
++         }
++      }
++      extra &= allowed;
++   }
++   return (usage & present_usage) | extra;
++}
++
+ static VkResult
+ wsi_wl_surface_get_capabilities(VkIcdSurfaceBase *icd_surface,
+                                 struct wsi_device *wsi_device,
+@@ -1921,6 +1984,14 @@
+ 
+    caps->surfaceCapabilities.minImageCount = wsi_wl_surface_get_min_image_count(display, present_mode);
+ 
++   VkImageUsageFlags image_usage = wsi_caps_get_image_usage();
++
++   VK_FROM_HANDLE(vk_physical_device, pdevice, wsi_device->pdevice);
++   if (pdevice->supported_extensions.EXT_attachment_feedback_loop_layout)
++      image_usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
++
++   image_usage = wsi_wl_native_image_usage(wsi_device, display, image_usage);
++
+    if (!wsi_wl_surface->display)
+       wsi_wl_display_finish(&temp_display);
+ 
+@@ -1942,12 +2013,6 @@
+       VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR |
+       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+ 
+-   VkImageUsageFlags image_usage = wsi_caps_get_image_usage();
+-
+-   VK_FROM_HANDLE(vk_physical_device, pdevice, wsi_device->pdevice);
+-   if (pdevice->supported_extensions.EXT_attachment_feedback_loop_layout)
+-      image_usage |= VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
+-
+    VkImageUsageFlags2CreateInfoKHR *usage2 =
+       vk_find_struct(caps->pNext, IMAGE_USAGE_FLAGS_2_CREATE_INFO_KHR);
+    if (usage2) {
