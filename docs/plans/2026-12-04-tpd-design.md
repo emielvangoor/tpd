@@ -102,11 +102,11 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 
 ### Session and boot
 
-- Machine policy: Reduced Security boot policy, SIP disabled, boot-arg
-  `amfi_get_out_of_my_way=1` (P5: the console user can only be written by a process with
-  loginwindow's configd entitlement, which AMFI refuses an ad-hoc signature otherwise).
+- Machine policy: Reduced Security boot policy, SIP disabled; AMFI stays enforcing (P7,
+  `docs/probes/p7-no-amfi.md`: no console user, so no restricted entitlement, and `audiomxd`, which
+  busy-loops without a console user, is disabled with WindowServer and loginwindow).
   `tpdvm/guest/takeover.sh on|off` sets and reverts the whole policy.
-- `com.apple.WindowServer` and `com.apple.loginwindow` disabled with `launchctl disable system/…`
+- `com.apple.WindowServer`, `com.apple.loginwindow` and `com.apple.audiomxd` disabled with `launchctl disable system/…`
   (state persists on the data volume); tpd installed as a LaunchDaemon. P3: with the sticky
   disable WindowServer never starts (it is launched on demand through its Mach services, not at
   load), the guest ran 10 minutes without a panic, and `launchctl enable` + reboot restores Aqua
@@ -121,10 +121,9 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
   greeter running as `nobody` (`tpd-greeter`, or any greetd greeter) and runs `tpd-session`, a
   root helper: PAM through `/etc/pam.d/tpd` (Apple's sshd stack: `pam_opendirectory`,
   `pam_launchd`), a new audit session, the `user/<uid>` launchd domain (session type
-  Background), the console user published to configd, Aqua-only Apple agents that system daemons
-  need loaded as Background agents, then an exec'd agent as the user that unlocks (or on the
-  first login creates) the login keychain and runs every program tpd starts. There is no
-  `gui/<uid>` domain: that one is created only by loginwindow.
+  Background), then an exec'd agent as the user that unlocks (or on the first login creates) the
+  login keychain and runs every program tpd starts. There is no `gui/<uid>` domain (only
+  loginwindow creates one) and no console user (P7).
 - TCC grants (ListenEvent for tpd, and grants apps need) are pre-seeded in the golden image;
   without a GUI session TCC denies silently instead of prompting.
 - Authorization prompts: tpd later provides the SecurityAgent service with a Wayland UI.
@@ -231,7 +230,7 @@ Each probe is a small root LaunchDaemon in a fresh clone, so its result decides 
 | P2 ✅ | Metal render into IOSurface-backed textures from a launchd job, presented via IOMFB (`probe-metal`) | renderer in tpd: works as a daemon and as a user, with and without WindowServer; swaps need vsync pacing |
 | P3 ✅ (guest) | boot without WindowServer 10+ minutes, both a non-sticky boot-time `bootout` and the sticky `launchctl disable`; re-enable and reboot | sticky disable: WindowServer never starts, no panic in 10 min, Aqua returns cleanly; non-sticky: stable, but WindowServer starts briefly first. No watchdog panic in the guest; the guest busy-loops without `com.apple.iohideventsystem` (P4). Results: `docs/probes/p3-no-windowserver.md` |
 | P4 ✅ | input without WindowServer (`docs/probes/p4-input.md`) | IOHIDManager from tpd's own launchd job with a seeded ListenEvent grant; USB keyboard/pointer in the VM (the Mac keyboard/trackpad bridge needs WindowServer's `com.apple.iohideventsystem`) |
-| P5 ✅ | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock (`docs/probes/p5-session.md`) | session bootstrap: works; the console user needs `amfi_get_out_of_my_way=1`, and Aqua-only agents daemons depend on are loaded as Background agents |
+| P5 ✅ | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock (`docs/probes/p5-session.md`) | session bootstrap: works; the console user it published needed `amfi_get_out_of_my_way=1` (dropped in P7) |
 | P6 | on real hardware (a macOS guest cannot nest a VM): start a libkrun Linux VM from a process with WindowServer gone and forward one Wayland client over waypipe | Linux VM lane works without WindowServer |
 
 ## Prior art

@@ -30,8 +30,8 @@ for _ in $(seq 1 100); do
     sleep 3
 done
 
-# The full machine policy (takeover.sh on: WindowServer and loginwindow off, tpd at boot, the AMFI
-# boot-arg tpd-session's console-user entitlement needs), then a reboot into tpd's login screen.
+# The full machine policy (takeover.sh on: WindowServer, loginwindow and audiomxd off, tpd at
+# boot), then a reboot into tpd's login screen.
 "$tpdvm" exec "$clone" -- sh -c '
     sh "/Volumes/My Shared Files/install-tpd.sh" >/dev/null
     sh "/Volumes/My Shared Files/takeover.sh" on >/dev/null

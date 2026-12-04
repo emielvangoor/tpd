@@ -46,13 +46,14 @@ flowchart LR
   `IOMobileFramebuffer` API, composites with Metal into IOSurfaces, and reads keyboards and
   pointers through IOHIDManager ([P1](docs/probes/p1-iomfb.md), [P2](docs/probes/p2-metal.md),
   [P4](docs/probes/p4-input.md)).
-- **Booting without WindowServer.** WindowServer and loginwindow are kept from starting with a
-  sticky `launchctl disable`; tpd runs as a launchd system job in their place
-  ([P3](docs/probes/p3-no-windowserver.md), [M5](docs/milestones/m5.md)).
+- **Booting without WindowServer.** WindowServer, loginwindow and audiomxd are kept from
+  starting with a sticky `launchctl disable`; tpd runs as a launchd system job in their place
+  ([P3](docs/probes/p3-no-windowserver.md), [M5](docs/milestones/m5.md)). SIP is off; AMFI stays
+  enforcing ([P7](docs/probes/p7-no-amfi.md)).
 - **Login.** tpd serves the greetd IPC protocol to its own login screen (`tpd-greeter`), and
-  `tpd-session` creates the session loginwindow would: PAM, audit session, the user's launchd
-  domain, console user, unlocked keychain ([P5](docs/probes/p5-session.md)). Every phase idles
-  at 0.0% CPU.
+  `tpd-session` creates the session loginwindow would, minus the console user: PAM, audit
+  session, the user's launchd domain, unlocked keychain ([P5](docs/probes/p5-session.md)).
+  Every phase idles at 0.0% CPU.
 - **The desktop is Hyprland, nested.** A headless Linux VM (libkrun) runs Hyprland on its Wayland
   backend as one fullscreen client of tpd. Hyprland owns every keybind; tpd keeps only
   Ctrl+Alt+Backspace (log out). tpd itself offers nothing but what Hyprland's backend binds:
@@ -134,7 +135,7 @@ The golden macOS guest every clone starts from is built once per macOS version
 | `make linux` | restart the Linux VM and wire it to the guest (restarts tpd) |
 | `make linux-image` | rebuild the Linux VM image: Alpine, Nix, the patched Mesa, Hyprland (~20–30 min) |
 | `make app APP=…` | start an app in the session's Hyprland |
-| `make desktop` / `make now` | boot the guest to the macOS desktop (ready for tpd now) / tpd now: hand it to tpd until its next reboot |
+| `make desktop` / `make now` | boot the guest to the macOS desktop / tpd now: hand it to tpd until its next reboot |
 | `make boot` | the guest boots straight into tpd again |
 | `make log` / `make status` | tpd's log, guest and VM state |
 | `make check` | clippy and all tests |

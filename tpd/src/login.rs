@@ -1,6 +1,6 @@
 //! Console login, in the role greetd plays on Linux: tpd serves greetd's IPC protocol on
 //! GREETD_SOCKET to a greeter (tpd-greeter, or any greetd greeter) and runs the login through
-//! `tpd-session` (PAM, the user's launchd domain, console user, keychain). After login every
+//! `tpd-session` (PAM, the user's launchd domain, keychain). After login every
 //! program tpd starts runs in that session as the user; logout ends it and the greeter returns.
 
 use std::collections::VecDeque;
@@ -458,12 +458,6 @@ impl Tpd {
     }
 
     fn try_start_greeter(&mut self) -> Result<()> {
-        // The login screen's console session (daemons idle against it); output goes to the log.
-        Command::new(SESSION_HELPER)
-            .arg("--greeter")
-            .stdin(Stdio::null())
-            .spawn()
-            .with_context(|| format!("start {SESSION_HELPER} --greeter"))?;
         let (server, client) = UnixStream::pair()?;
         self.display.insert_client(server, Arc::new(ClientState::default()))?;
         let (output, output_writer) = std::io::pipe()?;

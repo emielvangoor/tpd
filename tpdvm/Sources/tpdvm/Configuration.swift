@@ -35,6 +35,13 @@ extension VMBundle {
         let share = VZVirtioFileSystemDeviceConfiguration(tag: VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag)
         share.share = VZSingleDirectoryShare(directory: VZSharedDirectory(url: Paths.share, readOnly: true))
 
+        // Guest audio plays on the host: macOS audio is testable without WindowServer and
+        // audiomxd (takeover.sh).
+        let output = VZVirtioSoundDeviceOutputStreamConfiguration()
+        output.sink = VZHostAudioOutputStreamSink()
+        let sound = VZVirtioSoundDeviceConfiguration()
+        sound.streams = [output]
+
         let configuration = VZVirtualMachineConfiguration()
         configuration.platform = platform
         configuration.bootLoader = VZMacOSBootLoader()
@@ -45,6 +52,7 @@ extension VMBundle {
             VZVirtioBlockDeviceConfiguration(attachment: try VZDiskImageStorageDeviceAttachment(url: disk, readOnly: false)),
         ]
         configuration.networkDevices = [network]
+        configuration.audioDevices = [sound]
         // USB devices are plain IOHID devices in the guest, readable without WindowServer. The
         // Mac keyboard/trackpad go through AppleVirtualPlatformHIDBridge into the HID event system
         // that WindowServer hosts, and the bridge busy-loops without it (docs/probes/p3).

@@ -33,7 +33,7 @@ help:
 	@echo "make deploy        build and install into the running guest; restarts tpd"
 	@echo "make user          create ACCOUNT/PASSWORD in the guest ($(ACCOUNT) / $(PASSWORD))"
 	@echo "make boot          guest boots straight into tpd again after make desktop, reboot"
-	@echo "make desktop       guest boots into the macOS desktop again, ready for make now; reboot"
+	@echo "make desktop       guest boots into the macOS desktop again (takeover off), reboot"
 	@echo "make now           tpd now: the guest's macOS desktop goes, tpd takes the display"
 	@echo "make app APP=...   start a Linux app in the session's Hyprland (default: ghostty)"
 	@echo "make log           follow tpd's log in the guest"
@@ -89,7 +89,7 @@ boot: require-guest
 	scripts/dev-linux.sh $(GUEST)
 
 desktop: require-guest
-	$(TPDVM) exec $(GUEST) -- sh "$(SHARE)/takeover.sh" prepare
+	$(TPDVM) exec $(GUEST) -- sh "$(SHARE)/takeover.sh" off
 	$(MAKE) reboot
 
 # The one-shot takeover (tpdvm/guest/tpd-now.sh); a reboot returns the guest to its desktop.
@@ -112,7 +112,7 @@ status:
 	@echo "guest: $(or $(GUEST),none)"
 	@pgrep -f "tpd-linux run" >/dev/null && echo "Linux VM: running" || echo "Linux VM: stopped"
 	@[ -z "$(GUEST)" ] || $(TPDVM) exec $(GUEST) -- sh -c 'pgrep -x tpd >/dev/null && echo "tpd: running" || echo "tpd: stopped"; \
-		scutil <<< "show State:/Users/ConsoleUser" | sed -n "s/^  Name : /console user: /p"' 2>/dev/null || echo "guest: not reachable"
+		ps -axo args= | sed -n "s|^/usr/local/bin/tpd-session \([^-][^ ]*\)$$|session: \1|p"' 2>/dev/null || echo "guest: not reachable"
 
 # A guest without loginwindow ignores the shutdown request; tpdvm powers it off after 20 s.
 stop:

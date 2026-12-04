@@ -1,5 +1,4 @@
 //! tpd-session <user>: one login session, run by tpd (root) for its greetd-compatible login.
-//! tpd-session --greeter: the login screen's session (console user = the greeter's account).
 //!
 //! Lines on stdout / stdin:
 //!   → `secret <prompt>` | `visible <prompt>`   PAM prompt; tpd answers `response <text>`
@@ -11,13 +10,11 @@
 //!   ← end of input                              logout: stop the commands, close the session
 //!   → `failed <reason>`                         and exit 1
 //!
-//! The session is the macOS login session loginwindow would create: a new audit session for the
-//! user, PAM (`/etc/pam.d/tpd`: pam_opendirectory, pam_launchd → the `user/<uid>` launchd
-//! domain), the console user published to configd, and the login keychain unlocked (or created
-//! on the first login).
+//! The session is the macOS login session loginwindow would create, minus the console user
+//! (configd lets only Apple's entitled loginwindow write it; docs/probes/p7-no-amfi.md): a new
+//! audit session for the user, PAM (`/etc/pam.d/tpd`: pam_opendirectory, pam_launchd → the
+//! `user/<uid>` launchd domain), and the login keychain unlocked (or created on the first login).
 
-mod agents;
-mod console;
 mod keychain;
 mod pam;
 
@@ -38,7 +35,6 @@ pub fn send(line: &str) {
 
 struct Account {
     name: String,
-    full_name: String,
     uid: libc::uid_t,
     gid: libc::gid_t,
     home: String,
@@ -63,7 +59,6 @@ fn account(name: &str) -> Result<Account> {
     let text = |ptr: *const libc::c_char| unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
     Ok(Account {
         name: text(entry.pw_name),
-        full_name: text(entry.pw_gecos),
         uid: entry.pw_uid,
         gid: entry.pw_gid,
         home: text(entry.pw_dir),
@@ -95,11 +90,10 @@ struct AuditInfo {
 
 unsafe extern "C" {
     fn setaudit_addr(info: *const AuditInfo, length: libc::c_int) -> libc::c_int;
-    fn getaudit_addr(info: *mut AuditInfo, length: libc::c_int) -> libc::c_int;
 }
 
-/// A fresh audit session for the user, flagged like a console login; returns its id.
-fn new_audit_session(uid: libc::uid_t) -> Result<i32> {
+/// A fresh audit session for the user, flagged like a console login.
+fn new_audit_session(uid: libc::uid_t) -> Result<()> {
     const AU_ASSIGN_ASID: i32 = -1;
     const AU_IPV4: u32 = 4;
     const FLAGS: u64 = 0x0010 /* graphic access */ | 0x2000 /* console access */ | 0x4000 /* authenticated */;
@@ -120,32 +114,7 @@ fn new_audit_session(uid: libc::uid_t) -> Result<i32> {
         "setaudit_addr: {}",
         std::io::Error::last_os_error()
     );
-    current_audit_session()
-}
-
-fn current_audit_session() -> Result<i32> {
-    let mut current: AuditInfo = unsafe { std::mem::zeroed() };
-    ensure!(
-        unsafe { getaudit_addr(&mut current, size_of::<AuditInfo>() as libc::c_int) } == 0,
-        "getaudit_addr: {}",
-        std::io::Error::last_os_error()
-    );
-    Ok(current.asid)
-}
-
-/// The login screen, as macOS has one: the greeter's account (`nobody`) is the console user and
-/// its session has the agents daemons look for, so they idle instead of retrying.
-fn greeter() -> Result<()> {
-    ensure!(unsafe { libc::geteuid() } == 0, "tpd-session must run as root");
-    let account = account("nobody")?;
-    console::publish(&console::ConsoleUser {
-        name: &account.name,
-        full_name: &account.full_name,
-        uid: account.uid,
-        gid: account.gid,
-        audit_session: current_audit_session()?,
-    })?;
-    agents::load(account.uid)
+    Ok(())
 }
 
 /// One control line from stdin, read a byte at a time: the session agent inherits stdin after
@@ -196,17 +165,9 @@ fn run(user: &str) -> Result<()> {
             .status()?;
         ensure!(status.success(), "createhomedir -u {}: {status}", account.name);
     }
-    let audit_session = new_audit_session(account.uid)?;
+    new_audit_session(account.uid)?;
     pam.setcred(pam::PAM_ESTABLISH_CRED)?;
     pam.open_session()?;
-    console::publish(&console::ConsoleUser {
-        name: &account.name,
-        full_name: &account.full_name,
-        uid: account.uid,
-        gid: account.gid,
-        audit_session,
-    })?;
-    agents::load(account.uid)?;
 
     // PAM's modules loaded the Objective-C runtime and started threads, so a forked child must
     // exec before it can use any framework: the agent is this binary again, already the user.
@@ -252,8 +213,6 @@ fn run(user: &str) -> Result<()> {
     let status = agent.wait()?;
     // Every step runs even if an earlier one fails; the first error is reported.
     let cleanup = [
-        agents::unload(account.uid),
-        console::clear(),
         pam.close_session(),
         pam.setcred(pam::PAM_DELETE_CRED),
     ];
@@ -384,7 +343,6 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
         [flag] if flag == "--agent" => agent(),
-        [flag] if flag == "--greeter" => greeter(),
         [user] => run(user),
         _ => {
             eprintln!("usage: tpd-session <user>");
