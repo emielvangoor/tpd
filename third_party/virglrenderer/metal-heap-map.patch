@@ -1,0 +1,100 @@
+virglrenderer: a Metal heap blob is mapped through a buffer over the heap, not a Vulkan import.
+The allocator device imported each mapped heap with vkAllocateMemory; KosmicKrisp adds every
+allocation to the device's residency set and only commits it on a queue submit, which that device
+never makes, so the set grew with every map (841568 entries after ~70 min of nested Hyprland) until
+Metal aborted the process ("Unable to add allocation to set").
+
+--- a/src/virgl_resource.h
++++ b/src/virgl_resource.h
+@@ -110,6 +110,8 @@
+ 
+    /* When fd_type == VIRGL_RESOURCE_METAL_HEAP */
+    void *metal_heap;
++   /* tpd: while mapped, the buffer over the heap whose contents are the mapping (retained) */
++   void *metal_heap_buffer;
+    /* OmacVM: when fd_type == VIRGL_RESOURCE_IOSURFACE (an IOSurfaceRef, retained) */
+    void *iosurface;
+ 
+--- a/src/vrend/vrend_metal.h
++++ b/src/vrend/vrend_metal.h
+@@ -51,6 +51,13 @@
+ 
+ void virgl_metal_heap_reader_destroy(struct virgl_metal_heap_reader *reader);
+ 
++/* tpd: a Metal heap blob's memory for the host mapping: the contents of a buffer over its
++ * first size bytes (retained in *buffer until virgl_metal_heap_unmap); NULL if the heap is not
++ * a placement heap with CPU-visible storage or is smaller. Unlike a Vulkan import it goes into no
++ * residency set: a device that never submits never commits one, so its set only grows. */
++void *virgl_metal_heap_map(MTLHeap_id heap, uint64_t size, void **buffer);
++void virgl_metal_heap_unmap(void *buffer);
++
+ /* OmacVM (ADR 0047): a Vulkan window buffer made of an IOSurface (vkr_device_memory.c).
+  * Its memory: base address and size (rows x bytes per row); NULL if it has none. */
+ void *virgl_metal_iosurface_memory(void *iosurface, uint64_t *size);
+--- a/src/vrend/vrend_metal.m
++++ b/src/vrend/vrend_metal.m
+@@ -310,6 +310,30 @@
+    free(reader);
+ }
+ 
++void *virgl_metal_heap_map(MTLHeap_id heap, uint64_t size, void **buffer)
++{
++   id<MTLHeap> mtl_heap = (id<MTLHeap>)heap;
++   if (!size || size > mtl_heap.size || mtl_heap.type != MTLHeapTypePlacement)
++      return NULL;
++   id<MTLBuffer> mtl_buffer = [mtl_heap newBufferWithLength:size
++                                                    options:mtl_heap.resourceOptions
++                                                     offset:0];
++   if (!mtl_buffer)
++      return NULL;
++   void *contents = mtl_buffer.contents;
++   if (!contents) {
++      [mtl_buffer release];
++      return NULL;
++   }
++   *buffer = mtl_buffer;
++   return contents;
++}
++
++void virgl_metal_heap_unmap(void *buffer)
++{
++   [(id<MTLBuffer>)buffer release];
++}
++
+ void *virgl_metal_iosurface_memory(void *iosurface, uint64_t *size)
+ {
+    IOSurfaceRef surface = (IOSurfaceRef)iosurface;
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -1468,9 +1468,14 @@
+          map_size = res->map_size;
+          break;
+       case VIRGL_RESOURCE_FD_OPAQUE:
+-      case VIRGL_RESOURCE_METAL_HEAP:
+          ret = vkr_allocator_resource_map(res, &map, &map_size);
+          break;
++      case VIRGL_RESOURCE_METAL_HEAP:
++#ifdef ENABLE_METAL
++         map = virgl_metal_heap_map(res->metal_heap, res->map_size, &res->metal_heap_buffer);
++         map_size = res->map_size;
++#endif
++         break;
+       case VIRGL_RESOURCE_IOSURFACE:
+ #ifdef ENABLE_METAL
+          /* OmacVM: the IOSurface's own pages (whole host pages, page aligned) */
+@@ -1575,9 +1580,14 @@
+          ret = munmap(res->mapped, res->map_size);
+          break;
+       case VIRGL_RESOURCE_FD_OPAQUE:
+-      case VIRGL_RESOURCE_METAL_HEAP:
+          ret = vkr_allocator_resource_unmap(res);
+          break;
++      case VIRGL_RESOURCE_METAL_HEAP:
++#ifdef ENABLE_METAL
++         virgl_metal_heap_unmap(res->metal_heap_buffer);
++         res->metal_heap_buffer = NULL;
++#endif
++         break;
+       case VIRGL_RESOURCE_IOSURFACE:
+          break; /* the IOSurface keeps its pages */
+       case VIRGL_RESOURCE_FD_INVALID:

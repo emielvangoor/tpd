@@ -56,6 +56,11 @@ virglrenderer 1.3.0 with the patches in `virglrenderer-patches.txt`, applied in 
   exportable; it now asks for `MTLHEAP`, as its memory is exported. The emulated LINEAR modifier
   had fixed features without transfer, so waypipe could not import the guest's dma-bufs; it now
   has the driver's linear tiling features.
+- tpd's own: `metal-heap-map.patch`. A Metal heap blob was mapped for the guest by importing it
+  into a separate Vulkan device; KosmicKrisp puts every allocation into the device's residency
+  set and commits the set only on a queue submit, which that device never makes, so the set grew
+  with every mapping until Metal aborted the VM ("Unable to add allocation to set, current
+  resource count: 841568"). The mapping is now the contents of a buffer over the heap.
 
 libepoxy 1.5.10 is built with EGL (`libepoxy-macos-egl.patch`: libepoxy compiles its EGL code on
 Apple only for X11); virglrenderer's build needs the EGL entry points, which Venus never calls.
