@@ -114,6 +114,9 @@ impl<T: Transport> Login<T> {
                     description,
                 } => {
                     let failed_login = matches!(error_type, ErrorType::AuthError);
+                    // A wrong answer asks again for the same user. A login refused before any
+                    // prompt (an unknown user) would be refused again: back to the user name.
+                    let retry = failed_login && matches!(self.stage, Stage::Answer { .. });
                     self.note = Some(Note::Error(if failed_login {
                         "Login incorrect".to_owned()
                     } else {
@@ -121,10 +124,10 @@ impl<T: Transport> Login<T> {
                     }));
                     self.stage = Stage::Username;
                     self.input.clear();
-                    if !failed_login {
+                    if !retry {
                         return Ok(());
                     }
-                    // greetd ends the session on errors; ask again for the same user.
+                    // greetd ends the session on errors.
                     self.transport.request(Request::CreateSession {
                         username: self.username.clone(),
                     })?
@@ -234,6 +237,20 @@ mod tests {
         login.submit().unwrap();
         assert_eq!(login.stage, Stage::Username);
         assert_eq!(login.note, Some(Note::Error("unknown user nobody2".into())));
+        assert_eq!(login.transport.sent.len(), 1);
+    }
+
+    /// tpd-session refuses an unknown user before any prompt: one attempt, not a retry loop.
+    #[test]
+    fn login_refused_before_a_prompt_is_not_retried() {
+        let failed = Response::Error {
+            error_type: ErrorType::AuthError,
+            description: "unknown user tpdtest".into(),
+        };
+        let mut login = login(vec![failed]);
+        login.submit().unwrap();
+        assert_eq!(login.stage, Stage::Username);
+        assert_eq!(login.note, Some(Note::Error("Login incorrect".into())));
         assert_eq!(login.transport.sent.len(), 1);
     }
 }
