@@ -3,8 +3,10 @@
 # builds and stages everything, boots a windowed clone of `golden`, installs tpd, boots out
 # WindowServer and loginwindow and starts the dev.tpd.tpd job.
 #
-#   scripts/dev-guest.sh            # prints the clone name; stop it with Ctrl-C in its tpdvm run
+#   scripts/dev-guest.sh            # prints the clone name
 #
+# The clone's name and the pid of its `tpdvm run` go to ~/.tpd/guest and ~/.tpd/guest.pid (the
+# Makefile's targets act on that guest); `kill -INT` the pid to stop it.
 # Then: tpdvm exec <clone> -- ... / tpdvm input <clone> ... / tail /var/log/tpd.log in the guest.
 set -eu
 
@@ -13,13 +15,15 @@ tpdvm="$root/tpdvm/.build/release/tpdvm"
 make -C "$root/tpdvm" stage >/dev/null
 
 log=$(mktemp -t tpd-dev-guest)
-"$tpdvm" run golden --clone >"$log" 2>&1 &
+nohup "$tpdvm" run golden --clone >"$log" 2>&1 &
+echo $! >"$HOME/.tpd/guest.pid"
 for _ in $(seq 1 20); do
     clone=$(grep -o "golden-[0-9a-f]*" "$log" | head -1 || true)
     [ -n "$clone" ] && break
     sleep 0.5
 done
 [ -n "$clone" ] || { cat "$log" >&2; exit 1; }
+echo "$clone" >"$HOME/.tpd/guest"
 
 for _ in $(seq 1 100); do
     "$tpdvm" exec "$clone" -- true 2>/dev/null && break

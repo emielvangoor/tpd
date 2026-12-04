@@ -1,0 +1,111 @@
+# tpd development. tpd takes over the display, so it only ever runs inside a macOS guest VM; these
+# targets drive that guest (the one `make up`/`make guest` started, named in ~/.tpd/guest).
+#
+#   make setup      once: Homebrew packages, xkbcommon, waypipe, build, Linux VM image
+#   make up         start a guest running tpd, wired to the Linux VM (shell: waybar, fuzzel, …)
+#   make user       create a test account in the guest (ACCOUNT=tpdtest PASSWORD=tpd-login-2026)
+#   make boot       make the guest boot straight into tpd, and reboot it
+#   make stop       stop the Linux VM and the guest
+#
+# `make help` lists everything.
+
+TPDVM := tpdvm/.build/release/tpdvm
+TPD_LINUX := target/release/tpd-linux
+SHARE := /Volumes/My Shared Files
+GUEST = $(shell cat $(HOME)/.tpd/guest 2>/dev/null)
+ACCOUNT ?= tpdtest
+PASSWORD ?= tpd-login-2026
+APP ?= foot
+
+export PATH := $(HOME)/.cargo/bin:$(PATH)
+
+.PHONY: help setup build check up guest linux deploy user boot desktop reboot app log status stop require-guest
+
+help:
+	@echo "make setup         install dependencies, build, create the Linux VM image (once)"
+	@echo "make build         build everything and stage it for guests"
+	@echo "make check         clippy and all tests"
+	@echo "make up            guest + Linux VM: tpd's login screen in a VM window"
+	@echo "make guest         only start a guest with tpd"
+	@echo "make linux         (re)wire the Linux VM to the running guest; restarts tpd"
+	@echo "make deploy        build and install into the running guest; restarts tpd"
+	@echo "make user          create ACCOUNT/PASSWORD in the guest ($(ACCOUNT) / $(PASSWORD))"
+	@echo "make boot          guest boots straight into tpd (takeover on), reboot"
+	@echo "make desktop       guest boots into the macOS desktop again (takeover off), reboot"
+	@echo "make app APP=...   start a Linux app (default: foot)"
+	@echo "make log           follow tpd's log in the guest"
+	@echo "make status        guest, Linux VM and tpd state"
+	@echo "make stop          stop the Linux VM and the guest"
+
+setup:
+	brew install libkrun libkrunfw e2fsprogs meson bison xkeyboard-config
+	scripts/build-xkbcommon.sh
+	scripts/build-waypipe.sh
+	$(MAKE) build
+	test -f $(HOME)/.tpd/linux/root.img || $(TPD_LINUX) create
+
+build:
+	$(MAKE) -C tpdvm stage
+
+check:
+	cargo clippy --release --all-targets
+	cargo test
+
+up: guest linux
+	@echo "tpd is up in $(GUEST): log in in the VM window (make user creates a test account)"
+
+guest:
+	scripts/dev-guest.sh
+
+linux: require-guest
+	scripts/dev-linux.sh $(GUEST)
+
+# Keeps the takeover setting: install-tpd.sh reinstalls the job without RunAtLoad.
+deploy: build require-guest
+	$(TPDVM) exec $(GUEST) -- sh -c 'sh "$(SHARE)/install-tpd.sh" >/dev/null; \
+		if launchctl print-disabled system | grep -q "WindowServer.* => disabled"; then sh "$(SHARE)/takeover.sh" on >/dev/null; fi; \
+		launchctl kickstart -k system/dev.tpd.tpd'
+	@echo "deployed to $(GUEST); tpd restarted (make linux rewires the Linux VM)"
+
+user: require-guest
+	$(TPDVM) exec $(GUEST) -- sysadminctl -addUser $(ACCOUNT) -password "$(PASSWORD)"
+
+boot: require-guest
+	$(TPDVM) exec $(GUEST) -- sh "$(SHARE)/takeover.sh" on
+	$(MAKE) reboot
+	scripts/dev-linux.sh $(GUEST)
+
+desktop: require-guest
+	$(TPDVM) exec $(GUEST) -- sh "$(SHARE)/takeover.sh" off
+	$(MAKE) reboot
+
+reboot: require-guest
+	$(TPDVM) exec $(GUEST) -- sh -c '(sleep 1; reboot) >/dev/null 2>&1 &'
+	@sleep 30; for i in $$(seq 1 60); do $(TPDVM) exec $(GUEST) -- true 2>/dev/null && break; sleep 5; done
+	@echo "$(GUEST) rebooted"
+
+app:
+	$(TPD_LINUX) exec $(APP)
+
+log: require-guest
+	$(TPDVM) exec $(GUEST) -- tail -f /var/log/tpd.log
+
+status:
+	@echo "guest: $(or $(GUEST),none)"
+	@pgrep -f "tpd-linux run" >/dev/null && echo "Linux VM: running" || echo "Linux VM: stopped"
+	@[ -z "$(GUEST)" ] || $(TPDVM) exec $(GUEST) -- sh -c 'pgrep -x tpd >/dev/null && echo "tpd: running" || echo "tpd: stopped"; \
+		scutil <<< "show State:/Users/ConsoleUser" | sed -n "s/^  Name : /console user: /p"' 2>/dev/null || echo "guest: not reachable"
+
+# A guest without loginwindow ignores the shutdown request; tpdvm powers it off after 20 s.
+stop:
+	scripts/dev-linux.sh stop
+	@if [ -f $(HOME)/.tpd/guest.pid ]; then \
+		pid=$$(cat $(HOME)/.tpd/guest.pid); kill -INT $$pid 2>/dev/null || true; \
+		echo "stopping $(GUEST) (up to 20 s)"; \
+		while kill -0 $$pid 2>/dev/null; do sleep 1; done; \
+	fi
+	@rm -f $(HOME)/.tpd/guest $(HOME)/.tpd/guest.pid
+	@echo "stopped"
+
+require-guest:
+	@[ -n "$(GUEST)" ] || { echo "no guest: run make up (or make guest) first" >&2; exit 1; }
