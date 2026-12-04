@@ -34,7 +34,7 @@ flowchart TB
     LY["Layout engine: Hyprland semantics"]
   end
   G["Greeter (Wayland client, PAM)"] --> W
-  SH["Shell: waybar, walker, mako, hyprlock (Darwin builds)"] --> W
+  SH["Shell: bar, launcher, notifications, lock (Rust, smithay-client-toolkit)"] --> W
   NA["Darwin-native Wayland apps"] --> W
   VM["Linux VM: libkrun, waypipe over vsock, Venus to MoltenVK"] --> W
   MB["Mac app bridge: headless WindowServer to CGVirtualDisplay"] -.-> W
@@ -45,7 +45,8 @@ flowchart TB
 ### tpd daemon
 
 One Rust process started by launchd at boot. Owns the displays, input devices, the Wayland
-socket and the session lifecycle (the greetd/logind role).
+socket and the session lifecycle (the greetd/logind role). Research findings:
+`docs/research/2026-12-04-findings.md`.
 
 ### Backends
 
@@ -55,32 +56,48 @@ identical everywhere.
 | Backend | Output | Input | Used in |
 |---|---|---|---|
 | `nested` | window on the host macOS desktop | window events | host, fast iteration |
-| `stream` | headless Metal to IOSurface, frames over vsock to a host viewer | events from the viewer | macOS guest VM |
-| `iomfb` | IOMobileFramebuffer/DCP page flips, vsync callbacks | IOHIDManager + MultitouchSupport, xkbcommon | real hardware |
+| `iomfb` | IOMobileFramebuffer page flips (`SwapBegin`/`SwapSetLayer`/`SwapEnd` via `dlopen`ed framework wrappers), vsync notifications | IOHIDManager (seized) + MultitouchSupport, xkbcommon | real hardware and the VM guest (`AppleParavirtDisplay` is an IOMFB subclass) |
+| `stream` | headless Metal to IOSurface, frames over vsock to a host viewer | events from the viewer | VM guest, only if probe P1 shows guest IOMFB is unusable |
 
 ### Rendering and buffers
 
-- Smithay renderer trait implemented on Metal (direct, or via wgpu).
-- `wl_shm` for software clients.
-- Zero-copy client buffers: a small protocol passing IOSurface IDs, the Darwin counterpart of
-  `linux-dmabuf`.
+- Smithay (`default-features = false`, `wayland_frontend` + `desktop`) on the pure-Rust
+  wayland-backend (kqueue on macOS); our own Metal `Renderer`/`Frame` implementation.
+- `wl_shm` for software clients (`shm_open(SHM_ANON)` on Darwin).
+- Zero-copy client buffers: an IOSurface protocol modelled on Owl's `zowl_iosurface_v1`, passing
+  IOSurfaces as Mach send rights (`IOSurfaceCreateMachPort`), synchronized with
+  `MTLSharedEvent`. The Darwin counterpart of `linux-dmabuf`.
 
 ### Session and boot
 
 - Machine policy: Reduced Security boot policy, SIP disabled.
-- `com.apple.WindowServer` and `com.apple.loginwindow` disabled at the launchd level; tpd
-  installed as a LaunchDaemon.
-- Greeter is a Wayland client; authentication through PAM/OpenDirectory; tpd spawns the user
-  session with the user's environment and `WAYLAND_DISPLAY`.
-- Escape hatch: a boot-arg or held key at boot restores WindowServer; SSH always on.
+- `com.apple.WindowServer` and `com.apple.loginwindow` disabled with `launchctl disable system/…`
+  (state persists on the data volume); tpd installed as a LaunchDaemon.
+- Userspace watchdog: tpd satisfies the WindowServer check-in (or the watchdog is disabled, see
+  Wawona `iowatchdog-tools`); otherwise the kernel panics.
+- Greeter is a Wayland client; tpd authenticates through `/etc/pam.d/tpd` (Apple's sshd stack:
+  `pam_opendirectory`, `pam_launchd`), which creates `user/<uid>`. There is no `gui/<uid>`
+  domain: that one is created only by loginwindow.
+- In the user session tpd unlocks the login keychain (`SecKeychainUnlock` with the PAM
+  password), sets `WAYLAND_DISPLAY` and starts the shell.
+- TCC grants (ListenEvent for tpd, and grants apps need) are pre-seeded in the golden image;
+  without a GUI session TCC denies silently instead of prompting.
+- Authorization prompts: tpd later provides the SecurityAgent service with a Wayland UI.
+- Escape hatch: a boot-arg or held key at boot restores WindowServer; SSH always on; Recovery
+  can delete the launchd disable state.
 
 ### Application lanes
 
-1. **Darwin-native Wayland clients**: foot, GTK4/Qt6 apps, waybar, walker, mako built against
-   libwayland for Darwin (Nix on darwin).
-2. **Linux binaries**: libkrun on Hypervisor.framework, waypipe over vsock into tpd, GPU via
-   Venus to MoltenVK.
-3. **macOS apps** (later phase): a headless WindowServer rendering into CGVirtualDisplay
+1. **Darwin-native Wayland clients**: libwayland + epoll-shim, Qt6 qtwayland (macOS is an
+   allowed platform), terminals and C clients such as mako. GTK4 needs its Darwin Wayland gate
+   patched. Toolchain recipes from Wawona's `wwn-toolchain`.
+2. **Own shell**: bar, launcher, notifications and lock written in Rust on
+   smithay-client-toolkit, because waybar and walker have no Darwin ports.
+3. **Linux binaries**: krunkit/libkrun on the host; `waypipe` (Darwin port: `waypipe-darwin` or
+   Wawona `wwn-waypipe`) bridged through krunkit's `virtio-vsock,socketURL=` unix socket into
+   tpd; GPU via Venus to MoltenVK (krunkit ≥ 1.3.2, libkrun ≥ 1.19.6, patched guest Mesa).
+   libkrun's rutabaga cross-domain Wayland channel is an experiment for later.
+4. **macOS apps** (later phase): a headless WindowServer rendering into CGVirtualDisplay
    displays, captured as IOSurfaces and composited by tpd, with input injected back.
 
 ## Development harness: `tpdvm`
@@ -90,35 +107,50 @@ A Swift CLI on Virtualization.framework, built from day one.
 | Command | Purpose |
 |---|---|
 | `tpdvm create --ipsw <file>` | install a macOS guest |
-| `tpdvm golden` | boot to recovery, disable SIP, set Reduced Security, enable SSH, disable WindowServer/loginwindow, install tpd |
-| `tpdvm run [--clone]` | boot a fresh APFS clone (`clonefile`) of the golden image |
-| `tpdvm view` | host viewer for the `stream` backend: shows frames, forwards input |
+| `tpdvm golden` | boot recovery (`startUpFromMacOSRecovery`), automate `csrutil disable` + `bputil` reduced security via keystrokes, then enable SSH, seed TCC, disable WindowServer/loginwindow, install tpd |
+| `tpdvm run [--clone]` | boot a fresh clone: APFS `clonefile` of disk image, aux storage (`nvram.bin`), hardware model and machine ID as one set |
+| `tpdvm view` | host window on the guest's paravirtualized display (and the `stream` viewer if that backend is needed) |
 | `tpdvm test <scenario>` | boot clone, wait for first frame, capture frames, assert, tear down |
 
-Devices: `VZMacOSVirtualMachine`, paravirtualized graphics (needed for guest Metal and for
-recovery), `VZVirtioSocketDevice` for frames/input/control, a virtio console serial port
-captured to a log for crash diagnosis, save/restore of VM state for fast resets.
+Devices: `VZMacOSVirtualMachine`; `VZMacGraphicsDeviceConfiguration` (guest Metal, recovery and
+IOMFB display); `VZMacKeyboardConfiguration` + `VZMacTrackpadConfiguration` (guest HID through
+`AppleVirtualPlatformHIDBridge`); `VZVirtioSocketDevice` for control (guest AF_VSOCK; blocking
+I/O, chunked frames and acks because of a macOS 26 guest bug past ~5 MiB); a virtio console
+captured to a log; save/restore of VM state (host macOS 14+).
 
-Linux-lane testing in the VM: libkrun runs on the host; waypipe connects to the guest's tpd.
+Budget: at most two macOS guests run at once, so one test guest plus one spare. macOS guests
+have no nested virtualization, so libkrun runs on the host and waypipe reaches the guest's tpd
+over the network. Prior art to read: Tart `Sources/tart/VM.swift` and `Platform/Darwin.swift`.
 
 ## Milestones
 
 | # | Milestone | Proves |
 |---|---|---|
-| M0 | `tpdvm` boots a golden guest, SSH, vsock round trip, clone reset | harness |
-| M1 | tpd `nested` on host: foot running, dwindle tiling, workspaces, keybinds | Wayland core + layout |
-| M2 | tpd as LaunchDaemon in the guest with WindowServer/loginwindow disabled, `stream` backend, headless Metal, greeter login | takeover from boot |
-| M3 | waybar, walker, mako via layer-shell; hyprland-style config file | Omarchy feel |
-| M4 | Firefox from an Arch guest via libkrun + waypipe | Linux binary lane |
-| M5 | `iomfb` + IOHID backends on a dedicated Mac | bare metal |
+| M0 | `tpdvm` boots a golden guest: SIP off, SSH, vsock round trip, serial log, clone reset | harness |
+| P | Probes in the guest with WindowServer + loginwindow disabled (below) | the takeover premises |
+| M1 | tpd `nested` on host: a terminal running, dwindle tiling, workspaces, keybinds | Wayland core + layout |
+| M2 | tpd as LaunchDaemon in the guest, `iomfb` backend, headless Metal, greeter login into `user/<uid>` | takeover from boot |
+| M3 | own bar, launcher and notifications via layer-shell; hyprland-style config file | Omarchy feel |
+| M4 | Firefox from an Arch guest via krunkit + waypipe | Linux binary lane |
+| M5 | `iomfb` + IOHID backends on a dedicated Mac: modes, hotplug, brightness, trackpad | bare metal |
 | M6 | Mac app bridge | macOS apps |
 
-## Research questions
+### Probes
 
-- IOMobileFramebuffer/DCP user-client API on current macOS; Asahi's DCP documentation as map.
-- Metal device creation from a LaunchDaemon with WindowServer disabled (host and guest).
-- AF_VSOCK support inside a macOS guest; transport choice for `stream`.
-- Which system daemons and prompts (SecurityAgent, coreauthd, TCC) expect WindowServer, and
-  how tpd provides or replaces them.
-- PAM session setup on macOS for a non-loginwindow login.
-- Porting status of libwayland, GTK4 and Qt6 Wayland backends to Darwin.
+Each probe is a small root LaunchDaemon in a fresh clone, so its result decides the design.
+
+| Probe | Does | Decides |
+|---|---|---|
+| P1 | `dlopen` IOMobileFramebuffer, `GetMainDisplay`, swap a filled BGRA IOSurface | `iomfb` in the guest vs the `stream` backend |
+| P2 | `MTLCopyAllDevices`, one render pass into an IOSurface; on failure read `iokit-open-user-client` sandbox denies | renderer in tpd vs in a user-session job |
+| P3 | run 10 minutes without WindowServer; implement the check-in or watchdog disable | watchdog strategy |
+| P4 | IOHIDManager seize of the guest keyboard/trackpad with a pre-seeded ListenEvent grant | guest input path |
+| P5 | PAM login through `/etc/pam.d/tpd`, `user/<uid>` session, keychain unlock | session bootstrap |
+
+## Prior art
+
+Wawona (MIT, Rust) plans the same takeover ("Desktop Mode B": SIP off, WindowServer unloaded,
+niri/weston on a userspace DRM shim) and ships `iowatchdog-tools` and an IOSurface waypipe. Read
+it before writing P1/P3. MacWSBootingGuide is the reference IOMFB call sequence; Owl is the
+reference IOSurface buffer protocol; the Asahi DCP driver is the ground truth for display
+hardware.
