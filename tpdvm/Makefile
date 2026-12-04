@@ -26,3 +26,8 @@ stage: build
 	cp ../target/release/tpd ../target/release/tpd-session ../target/release/tpd-greeter ../target/release/tpd-demo-client ../target/release/tpd-linux $(WAYPIPE) $(SHARE)/
 	test -f $(XKB)/rules/evdev
 	rm -rf $(SHARE)/xkb && cp -RL $(XKB) $(SHARE)/xkb
+
+# Everything else (up, boot, stop, …) is the development flow in ../Makefile.
+Makefile: ;
+%:
+	@$(MAKE) --no-print-directory -C .. $@
