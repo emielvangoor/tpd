@@ -1,5 +1,11 @@
 # tpd: a native Wayland desktop environment for macOS
 
+> **Superseded in part** by `2026-12-04-nested-hyprland.md` (plan B): the desktop is Omarchy's
+> Hyprland, nested in the Linux VM as one fullscreen client of tpd, and tpd becomes the thin host
+> (display, input, login, the VM). That plan replaces the decisions on paradigm, native and macOS
+> apps, the application lanes and milestones M6/M7 below. Takeover, session, probes, the
+> performance rule and the development harness stay valid.
+
 ## Problem
 
 The macOS window manager does not fit a keyboard-driven tiling workflow. The goal is a tiling
@@ -16,8 +22,8 @@ bar, loginwindow or WindowServer pixel is ever drawn) and runs Linux application
   when something changed, and the Linux lane must reach native-equivalent rendering and display
   paths (GPU through Venus, zero-copy buffers) rather than accept the VM's overhead. Where the
   current implementation still pays a cost, it is listed as a gap to close, not a trade-off.
-- **Hyprland is not a goal.** tpd provides the tiling experience itself; porting Hyprland is a
-  possible extra, not on the plan.
+- **Hyprland is not a goal** (superseded: plan B runs Omarchy's Hyprland nested in the VM; tpd's
+  own tiling stays only until that is proven).
 - **Reuse Linux programs wherever possible.** The shell (bar, launcher, notifications,
   terminal) is existing Linux Wayland software (waybar, fuzzel, mako, foot, …), unchanged in the
   Linux VM or recompiled for macOS, not tpd-specific clients. tpd's job is to speak the protocols
@@ -25,17 +31,17 @@ bar, loginwindow or WindowServer pixel is ever drawn) and runs Linux application
   …) and to behave like a Linux compositor towards clients: evdev keycodes, xkeyboard-config
   keymaps, `BTN_*` buttons. Where macOS has no Linux equivalent underneath (libinput, DRM), tpd
   translates the native source into the same semantics.
-- **macOS apps are a bonus**, not a requirement.
+- **macOS apps are a bonus**, not a requirement (superseded: plan B drops them).
 
 ## Decisions
 
 | Decision | Choice |
 |---|---|
-| Paradigm | Keyboard-driven tiling (dwindle/master), workspaces, keybinds, layer-shell shell; Hyprland-like UX, implemented by tpd |
+| Paradigm | Keyboard-driven tiling (dwindle/master), workspaces, keybinds, layer-shell shell; Hyprland-like UX, implemented by tpd. Superseded: Hyprland nested in the VM (plan B) |
 | Takeover depth | Replace WindowServer and loginwindow; tpd is the display server from boot |
 | Linux apps | One headless Linux VM (libkrun) started at login; app windows forwarded to tpd with waypipe over vsock; launching an app from tpd runs it in the VM transparently |
-| Native apps | Optional: Wayland clients compiled for macOS run natively in tpd |
-| macOS apps | Bonus, later: Mac app bridge |
+| Native apps | Optional: Wayland clients compiled for macOS run natively in tpd. Superseded: Linux apps only (plan B) |
+| macOS apps | Dropped (plan B) |
 | Development | macOS guest VMs driven by our own Virtualization.framework harness |
 | Language | Rust, Smithay for the Wayland protocol layer |
 
@@ -131,12 +137,17 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
    libkrun's C API, booted at login. Inside, one `waypipe server` serves the VM's Wayland display
    and forwards every client over vsock to a `waypipe` client next to tpd (waypipe-darwin with
    a shm patch), so every app window is an individual tpd window; tpd's keybinds launch apps in
-   the VM through `tpd-linux exec`. The home directory is to be shared from macOS (virtiofs) so
-   apps see the user's files. GPU via Venus to MoltenVK (libkrun ≥ 1.19.6, patched guest Mesa):
-   fine for browsers and editors, slower for heavy 3D; until then apps render in software.
-   Clipboard and drag-and-drop need a small bridge between tpd and the VM. libkrun's rutabaga
-   cross-domain Wayland channel (zero-copy, ChromeOS style) is a later optimization over
-   waypipe's copies.
+   the VM through `tpd-linux exec`. Apps install without root through multi-user Nix in the VM
+   (`nix profile add nixpkgs#…`); the registry pins nixpkgs to the GPU drivers' revision, so apps
+   and drivers share one glibc. The home directory is to be shared from macOS (virtiofs) so
+   apps see the user's files. GPU: libkrun's virtio-gpu with Venus only, executed by
+   virglrenderer on MoltenVK; the guest's Mesa (Venus + Zink) comes from Nix with a 16 KiB
+   blob-alignment patch and is linked to `/run/opengl-driver`. Vulkan runs on the Apple GPU
+   ("Virtio-GPU Venus (Apple M4 Pro)"); presenting GPU frames and Zink need GPU memory export
+   (dma-buf), which the macOS renderer lacks (plan B stage 3). Until then apps render in
+   software. Clipboard and drag-and-drop need a small bridge between tpd and the VM. libkrun's
+   rutabaga cross-domain Wayland channel (zero-copy, ChromeOS style) replaces waypipe's copies
+   (plan B).
 2. **Shell**: waybar, fuzzel, mako and foot, unchanged, in the Linux VM; tpd implements the
    protocols they use (layer-shell, xdg-output, ext-workspace, foreign-toplevel). A lock screen
    and the greeter are tpd's own.
@@ -150,9 +161,10 @@ no `CAWindowServer` route. Results: `docs/probes/p1-iomfb.md`.
 
 Against the no-performance-hit rule, measured or known as of M5:
 
-- Linux apps render in software (llvmpipe) into shm buffers that waypipe copies to tpd: GPU
-  through Venus to MoltenVK and zero-copy buffers (rutabaga cross-domain, IOSurface import)
-  are required.
+- Linux apps render in software (llvmpipe) into shm buffers that waypipe copies to tpd. Venus
+  runs Vulkan on the Apple GPU, but its memory cannot be exported (no dma-buf from virglrenderer
+  on MoltenVK), so neither Zink (GL) nor presenting GPU frames works yet: GPU memory export to
+  IOSurfaces and zero-copy buffers (rutabaga cross-domain, IOSurface import) are required.
 - Development only: tpd in a macOS guest reaches the host's Linux VM through TCP relays; on one
   Mac (M6) the vsock sockets connect directly.
 
@@ -202,8 +214,8 @@ over the network. Prior art to read: Tart `Sources/tart/VM.swift` and `Platform/
 | M3 ✅ | Usable session: tiling, workspaces, keybinds; the bar, launcher, notifications and terminal are waybar, fuzzel, mako and foot (`docs/milestones/m3.md`) | the desktop |
 | M4 ✅ | Linux VM lane: headless libkrun VM, Firefox from the VM as a tpd window via waypipe. During development libkrun runs on the host (macOS guests have no nested virtualization) and waypipe reaches the guest's tpd over the network (`docs/milestones/m4.md`) | Linux apps |
 | M5 ✅ | Boot straight into tpd: LaunchDaemon, WindowServer/loginwindow removed, greeter login into `user/<uid>` (`docs/milestones/m5.md`) | takeover from boot (P3, P5) |
-| M6 | Real hardware: `iomfb` + IOHID on a dedicated Mac: modes, hotplug, brightness, sleep | bare metal |
-| M7 | Mac app bridge | bonus |
+| M6 | Real hardware: `iomfb` + IOHID on a dedicated Mac: modes, hotplug, brightness, sleep. Core in plan B (stage 4), together with cross-domain buffers imported as IOSurfaces | bare metal |
+| M7 | Mac app bridge: dropped (plan B) | — |
 
 ### Probes
 
