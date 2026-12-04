@@ -10,19 +10,26 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 
+/// Apple's plists in /System/Library/LaunchAgents (file names; the job labels differ).
 const AGENTS: [&str; 1] = [
-    // audioaccessoryd: com.apple.BluetoothServices / AccessoryServices for audiomxd.
-    "com.apple.cloudpaird",
+    // audioaccessoryd (com.apple.BTServer.cloudpairing): BluetoothServices for audiomxd.
+    "com.apple.cloudpaird.plist",
 ];
 
-fn run(command: &mut Command) -> Result<()> {
+fn run(command: &mut Command) -> Result<String> {
     let output = command.output().with_context(|| format!("{command:?}"))?;
     ensure!(
         output.status.success(),
         "{command:?}: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn label(plist: &str) -> Result<String> {
+    run(Command::new("/usr/bin/plutil")
+        .args(["-extract", "Label", "raw"])
+        .arg(format!("/System/Library/LaunchAgents/{plist}")))
 }
 
 fn loaded(uid: libc::uid_t, label: &str) -> Result<bool> {
@@ -39,35 +46,29 @@ fn loaded(uid: libc::uid_t, label: &str) -> Result<bool> {
 pub fn load(uid: libc::uid_t) -> Result<()> {
     let directory = PathBuf::from(format!("/var/run/tpd/agents/{uid}"));
     std::fs::create_dir_all(&directory)?;
-    for label in AGENTS {
-        if loaded(uid, label)? {
+    for plist in AGENTS {
+        if loaded(uid, &label(plist)?)? {
             continue;
         }
-        let plist = directory.join(format!("{label}.plist"));
-        std::fs::copy(format!("/System/Library/LaunchAgents/{label}.plist"), &plist)?;
+        let copy = directory.join(plist);
+        std::fs::copy(format!("/System/Library/LaunchAgents/{plist}"), &copy)?;
         run(Command::new("/usr/bin/plutil")
             .args(["-replace", "LimitLoadToSessionType", "-string", "Background"])
-            .arg(&plist))?;
+            .arg(&copy))?;
         run(Command::new("/bin/launchctl")
             .arg("bootstrap")
             .arg(format!("user/{uid}"))
-            .arg(&plist))?;
+            .arg(&copy))?;
     }
     Ok(())
 }
 
-/// Logout: removes them again. launchd may have dropped them already with the session's last
-/// process (`bootout` then exits with ESRCH, 3), which is the state logout wants.
+/// Logout: removes them again.
 pub fn unload(uid: libc::uid_t) -> Result<()> {
-    for label in AGENTS {
-        let status = Command::new("/bin/launchctl")
+    for plist in AGENTS {
+        run(Command::new("/bin/launchctl")
             .arg("bootout")
-            .arg(format!("user/{uid}/{label}"))
-            .status()?;
-        ensure!(
-            status.success() || status.code() == Some(libc::ESRCH),
-            "launchctl bootout user/{uid}/{label}: {status}"
-        );
+            .arg(format!("user/{uid}/{}", label(plist)?)))?;
     }
     Ok(())
 }
