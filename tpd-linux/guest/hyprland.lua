@@ -10,8 +10,11 @@ local menu     = "fuzzel"
 -- The display (or tpd's window): its size, at the scale its DPI asks for.
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
 
--- libkrun's virtio-gpu has no cursor plane: the cursor is drawn into the frame.
-hl.config({ cursor = { no_hardware_cursors = 1 } })
+-- On the VM's own display (TPD_LINUX_DISPLAY, tpd-linux run) the cursor is drawn into the frame:
+-- libkrun's virtio-gpu has no cursor plane. Nested in tpd, tpd draws the cursor Hyprland sets.
+if os.getenv("TPD_LINUX_DISPLAY") == "virtio-gpu" then
+    hl.config({ cursor = { no_hardware_cursors = 1 } })
+end
 
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")

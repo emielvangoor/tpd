@@ -191,7 +191,7 @@ fn run(windowed: bool) -> Result<()> {
     vm.console_output(path_str(&dir.join("console.log"))?)?;
     vm.gpu_venus(gpu_window()?)?;
     let tz = format!("TZ={}", host_time_zone()?);
-    let display = if windowed { "TPD_LINUX_DISPLAY=window" } else { "TPD_LINUX_DISPLAY=waypipe" };
+    let display = if windowed { "TPD_LINUX_DISPLAY=virtio-gpu" } else { "TPD_LINUX_DISPLAY=waypipe" };
     vm.exec(
         "/usr/local/libexec/tpd-linux-init",
         &[],

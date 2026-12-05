@@ -28,8 +28,8 @@ nix-daemon </dev/null >/dev/console 2>&1 &
 while [ ! -S /nix/var/nix/daemon-socket/socket ]; do sleep 0.05; done
 
 su -s /bin/sh -c ". /etc/tpd-linux/session; dbus-daemon --session --address=\$DBUS_SESSION_BUS_ADDRESS --fork --nopidfile" tpd
-# The desktop's display (tpd-linux run): `window`, the VM's own virtio-gpu display, where
-# Hyprland takes the DRM backend; `waypipe`, tpd's, reached through the waypipe server below.
+# The desktop's display (tpd-linux run): `virtio-gpu`, the VM's own display, where Hyprland takes
+# the DRM backend; `waypipe`, tpd's, reached through the waypipe server below.
 # Without a command `waypipe server` runs $SHELL; an idle child keeps the display socket, which
 # accepts every client (no --oneshot), alive for the whole session.
 if [ "$TPD_LINUX_DISPLAY" = waypipe ]; then

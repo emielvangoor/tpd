@@ -18,6 +18,6 @@ rm -f "$dir/console.log"
 echo $! >"$dir/dev.pids"
 for _ in $(seq 1 100); do grep -q "tpd-linux: ready" "$dir/console.log" 2>/dev/null && break; sleep 0.2; done
 grep -q "tpd-linux: ready" "$dir/console.log" || { cat "$dir/run.log" >&2; exit 1; }
-# With no Wayland display to nest in (TPD_LINUX_DISPLAY=window), Hyprland takes its DRM backend.
+# With no Wayland display to nest in (TPD_LINUX_DISPLAY=virtio-gpu), Hyprland takes its DRM backend.
 "$tpd_linux" exec "start-hyprland --no-nixgl"
 echo "Hyprland on the VM's display (console: $dir/console.log)"
