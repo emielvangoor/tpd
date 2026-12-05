@@ -1,40 +1,113 @@
-//! The display backend: libkrun's virtio-gpu scanout shown through a CAMetalLayer.
+//! The display backend: libkrun's virtio-gpu scanout drawn into the display protocol's surfaces.
 //!
-//! Every method runs on libkrun's GPU worker thread, which is not the main thread that owns the
-//! layer's window; CAMetalLayer hands out drawables from any thread. The guest reuses a scanout's
-//! memory as soon as the flush that presented it completes, so each present blocks until the GPU
-//! has copied the scanout into the drawable.
+//! Every method runs on libkrun's GPU worker thread. Each present takes a surface the client owns
+//! (waiting until the server hands one back), copies the scanout into it and gives it to the
+//! server with `Client::frame`. The guest reuses a scanout's memory as soon as the flush that
+//! presented it completes, so a present returns only once the GPU has finished the copy.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::{Context, Result};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
-use objc2_foundation::NSSize;
+use objc2_core_foundation::CFRetained;
+use objc2_io_surface::IOSurfaceRef;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
     MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion, MTLSize, MTLTexture,
     MTLTextureDescriptor,
 };
-use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
+use tpd_display::{Client, SURFACES};
 
 use crate::krun::{self, DisplayBackend, DisplayVtable, Rect};
 
-/// The layer the scanout is drawn into (for the caller to host in a view), and the backend that
-/// draws into it. The backend owns a reference to the layer until libkrun creates the display.
-pub fn new() -> Result<(Retained<CAMetalLayer>, DisplayBackend)> {
+/// Which of the protocol's surfaces the client may draw into: all of them when it connects, then
+/// each one from `Client::frame` until the server `release`s it.
+pub struct Ownership {
+    owned: Mutex<[bool; SURFACES]>,
+    returned: Condvar,
+}
+
+impl Ownership {
+    pub fn new() -> Self {
+        Self {
+            owned: Mutex::new([true; SURFACES]),
+            returned: Condvar::new(),
+        }
+    }
+
+    /// The server no longer shows `surface`: it is the client's again.
+    pub fn release(&self, surface: usize) {
+        self.owned.lock().expect("surface ownership lock")[surface] = true;
+        // Only the GPU worker waits.
+        self.returned.notify_one();
+    }
+
+    /// Takes a surface the client owns, waiting for the server to hand one back if it holds all.
+    pub fn acquire(&self) -> usize {
+        let mut owned = self
+            .returned
+            .wait_while(self.owned.lock().expect("surface ownership lock"), |owned| {
+                !owned.contains(&true)
+            })
+            .expect("surface ownership lock");
+        let surface = owned.iter().position(|&owned| owned).expect("the wait left one owned");
+        owned[surface] = false;
+        surface
+    }
+}
+
+/// What `create` turns into the display: the connection and one texture over each surface, made
+/// once because Metal textures over IOSurfaces are expensive to make per frame.
+struct Setup {
+    client: Client,
+    ownership: Arc<Ownership>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    targets: Vec<Retained<ProtocolObject<dyn MTLTexture>>>,
+    width: usize,
+    height: usize,
+}
+
+/// The backend that draws into `surfaces` (the display's, `width`x`height` BGRA) and hands them
+/// to the server through `client`. `ownership` is told by the caller which surfaces come back.
+pub fn backend(
+    client: Client,
+    surfaces: &[CFRetained<IOSurfaceRef>],
+    ownership: Arc<Ownership>,
+    width: u32,
+    height: u32,
+) -> Result<DisplayBackend> {
     let device = MTLCreateSystemDefaultDevice().context("no Metal device")?;
-    let layer = CAMetalLayer::new();
-    layer.setDevice(Some(&device));
-    layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-    // Drawables are written by blits, which a framebuffer-only texture does not allow.
-    layer.setFramebufferOnly(false);
-    // The guest's scanouts are opaque desktops; the X8 formats leave their alpha undefined.
-    layer.setOpaque(true);
-    let backend = DisplayBackend {
+    let queue = device.newCommandQueue().context("no Metal command queue")?;
+    let descriptor = unsafe {
+        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            MTLPixelFormat::BGRA8Unorm,
+            width as usize,
+            height as usize,
+            false,
+        )
+    };
+    let targets = surfaces
+        .iter()
+        .map(|surface| {
+            device
+                .newTextureWithDescriptor_iosurface_plane(&descriptor, surface, 0)
+                .context("newTextureWithDescriptor:iosurface: failed")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let setup = Box::new(Setup {
+        client,
+        ownership,
+        queue,
+        targets,
+        width: width as usize,
+        height: height as usize,
+    });
+    Ok(DisplayBackend {
         features: krun::DISPLAY_FEATURE_BASIC_FRAMEBUFFER | krun::DISPLAY_FEATURE_METAL_TEXTURE,
-        create_userdata: Retained::into_raw(layer.clone()).cast(),
+        create_userdata: Box::into_raw(setup).cast(),
         create: Some(create),
         vtable: DisplayVtable {
             destroy: Some(destroy),
@@ -44,8 +117,7 @@ pub fn new() -> Result<(Retained<CAMetalLayer>, DisplayBackend)> {
             present_frame: Some(present_frame),
             present_texture: Some(present_texture),
         },
-    };
-    Ok((layer, backend))
+    })
 }
 
 /// A scanout as the guest configured it.
@@ -54,18 +126,11 @@ struct Scanout {
     height: usize,
     format: u32,
     /// The guest's CPU-drawn frame (the console before the compositor starts), once it asks for one.
-    frame: Option<Frame>,
-}
-
-/// CPU frames are uploaded into a texture that outlives them, so a present only copies what changed.
-struct Frame {
-    pixels: Vec<u8>,
-    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    frame: Option<Vec<u8>>,
 }
 
 struct Display {
-    layer: Retained<CAMetalLayer>,
-    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    setup: Setup,
     /// The only scanout: the one display we add.
     scanout: Option<Scanout>,
 }
@@ -76,18 +141,11 @@ const SCANOUT: u32 = 0;
 /// The bytes per pixel of every format we take.
 const BYTES_PER_PIXEL: usize = 4;
 
-/// libkrun's `create_userdata` is the +1 layer reference `new` made.
+/// libkrun's `create_userdata` is the `Setup` box `backend` made.
 unsafe extern "C" fn create(instance: *mut *mut c_void, userdata: *const c_void, _: *const c_void) -> i32 {
-    // SAFETY: `new` passed the pointer from Retained::into_raw, once.
-    let layer = unsafe { Retained::from_raw(userdata.cast_mut().cast::<CAMetalLayer>()) }.expect("the layer");
-    let Some(queue) = layer.device().and_then(|device| device.newCommandQueue()) else {
-        return krun::DISPLAY_ERR_INTERNAL;
-    };
-    let display = Box::new(Display {
-        layer,
-        queue,
-        scanout: None,
-    });
+    // SAFETY: `backend` passed the pointer from Box::into_raw, once.
+    let setup = *unsafe { Box::from_raw(userdata.cast_mut().cast::<Setup>()) };
+    let display = Box::new(Display { setup, scanout: None });
     unsafe { *instance = Box::into_raw(display).cast() };
     0
 }
@@ -143,16 +201,13 @@ unsafe extern "C" fn alloc_frame(
     }))
 }
 
-unsafe extern "C" fn present_frame(instance: *mut c_void, scanout_id: u32, frame_id: u32, damage: *const Rect) -> i32 {
-    status(
-        display(instance)
-            .present_frame(scanout_id, frame_id, unsafe { damage.as_ref() })
-            .map(|()| 0),
-    )
+/// The surface a frame goes into may hold any earlier frame, so the whole frame is copied and
+/// `_damage` is of no use.
+unsafe extern "C" fn present_frame(instance: *mut c_void, scanout_id: u32, frame_id: u32, _damage: *const Rect) -> i32 {
+    status(display(instance).present_frame(scanout_id, frame_id).map(|()| 0))
 }
 
-/// The scanout's contents are the whole texture; `_damage` could narrow the copy, but the drawable
-/// is a fresh surface that needs all of it anyway.
+/// The scanout's contents are the whole texture; `_damage` is of no use for the same reason.
 unsafe extern "C" fn present_texture(
     instance: *mut c_void,
     scanout_id: u32,
@@ -185,10 +240,6 @@ impl Display {
         if width == 0 || height == 0 {
             return Err(krun::DISPLAY_ERR_INVALID_PARAM);
         }
-        // This thread runs no run loop to commit the implicit transaction a layer change opens.
-        CATransaction::begin();
-        self.layer.setDrawableSize(NSSize::new(width as f64, height as f64));
-        CATransaction::commit();
         self.scanout = Some(Scanout {
             width: width as usize,
             height: height as usize,
@@ -199,115 +250,143 @@ impl Display {
     }
 
     fn alloc_frame(&mut self, scanout_id: u32) -> Result<(u32, &mut [u8]), i32> {
-        let device = self.layer.device().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
         let scanout = self.scanout(scanout_id)?;
-        // Of the guest's formats only the BGRA byte orders are the drawable's, and the blit that
-        // presents a frame does not swizzle.
+        // Of the guest's formats only the BGRA byte orders are the surfaces', and nothing here
+        // swizzles.
         if !matches!(
             scanout.format,
             krun::DISPLAY_FORMAT_B8G8R8A8_UNORM | krun::DISPLAY_FORMAT_B8G8R8X8_UNORM
         ) {
             return Err(krun::DISPLAY_ERR_INVALID_PARAM);
         }
-        if scanout.frame.is_none() {
-            let descriptor = unsafe {
-                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                    MTLPixelFormat::BGRA8Unorm,
-                    scanout.width,
-                    scanout.height,
-                    false,
-                )
-            };
-            let texture = device
-                .newTextureWithDescriptor(&descriptor)
-                .ok_or(krun::DISPLAY_ERR_INTERNAL)?;
-            let pixels = vec![0; scanout.width * scanout.height * BYTES_PER_PIXEL];
-            scanout.frame = Some(Frame { pixels, texture });
-        }
         // One frame is all the guest needs: presenting copies it out before returning, so it is
         // free again at once.
-        let frame = scanout.frame.as_mut().expect("just made");
-        Ok((0, &mut frame.pixels))
+        let (width, height) = (scanout.width, scanout.height);
+        let pixels = scanout
+            .frame
+            .get_or_insert_with(|| vec![0; width * height * BYTES_PER_PIXEL]);
+        Ok((0, pixels.as_mut_slice()))
     }
 
-    fn present_frame(&mut self, scanout_id: u32, frame_id: u32, damage: Option<&Rect>) -> Result<(), i32> {
-        let (layer, queue) = (self.layer.clone(), self.queue.clone());
+    fn present_frame(&mut self, scanout_id: u32, frame_id: u32) -> Result<(), i32> {
+        let (width, height) = (self.setup.width, self.setup.height);
         let scanout = self.scanout(scanout_id)?;
-        let (width, height) = (scanout.width, scanout.height);
-        let frame = scanout
+        if (scanout.width, scanout.height) != (width, height) {
+            return Err(krun::DISPLAY_ERR_INVALID_PARAM);
+        }
+        let pixels = scanout
             .frame
             .as_ref()
             .filter(|_| frame_id == 0)
             .ok_or(krun::DISPLAY_ERR_INVALID_PARAM)?;
-        let whole = Rect {
-            x: 0,
-            y: 0,
-            width: width as u32,
-            height: height as u32,
-        };
-        let damage = damage.unwrap_or(&whole);
-        let (x, y, w, h) = (
-            damage.x as usize,
-            damage.y as usize,
-            damage.width as usize,
-            damage.height as usize,
-        );
-        if x + w > width || y + h > height {
-            return Err(krun::DISPLAY_ERR_INVALID_PARAM);
-        }
-        let stride = width * BYTES_PER_PIXEL;
-        let region = MTLRegion {
-            origin: MTLOrigin { x, y, z: 0 },
-            size: MTLSize {
-                width: w,
-                height: h,
-                depth: 1,
-            },
-        };
-        let first_pixel = NonNull::from(&frame.pixels[y * stride + x * BYTES_PER_PIXEL..]).cast();
-        // SAFETY: the region lies inside the texture and the buffer holds `h` rows of `stride`
-        // bytes from its first pixel on.
-        unsafe {
-            frame
-                .texture
-                .replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, first_pixel, stride)
-        };
-        present(&layer, &queue, &frame.texture)
+        let pixels = NonNull::from(pixels.as_slice()).cast();
+        self.setup.draw(|target| {
+            let region = MTLRegion {
+                origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                size: MTLSize {
+                    width,
+                    height,
+                    depth: 1,
+                },
+            };
+            // SAFETY: the region is the whole texture and the frame holds `height` rows of
+            // `width` pixels.
+            unsafe {
+                target.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, pixels, width * BYTES_PER_PIXEL)
+            };
+            Ok(())
+        })
     }
 
     fn present_texture(&mut self, scanout_id: u32, texture: &ProtocolObject<dyn MTLTexture>) -> Result<(), i32> {
         self.scanout(scanout_id)?;
-        present(&self.layer, &self.queue, texture)
-    }
-}
-
-/// Copies `source` into the layer's next drawable and presents it, returning once the GPU is done
-/// with `source`. Fails if `source` is not the drawable's size and format (the configured scanout's).
-fn present(
-    layer: &CAMetalLayer,
-    queue: &ProtocolObject<dyn MTLCommandQueue>,
-    source: &ProtocolObject<dyn MTLTexture>,
-) -> Result<(), i32> {
-    // This thread has no autorelease pool of its own.
-    autoreleasepool(|_| {
-        let drawable = layer.nextDrawable().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
-        let target = drawable.texture();
-        if (source.width(), source.height(), source.pixelFormat())
-            != (target.width(), target.height(), target.pixelFormat())
+        // Checked before waiting for a surface: it must be the surfaces' size and format.
+        if (texture.width(), texture.height(), texture.pixelFormat())
+            != (self.setup.width, self.setup.height, MTLPixelFormat::BGRA8Unorm)
         {
             return Err(krun::DISPLAY_ERR_INVALID_PARAM);
         }
-        let commands = queue.commandBuffer().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
-        let blit = commands.blitCommandEncoder().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
-        // SAFETY: both textures are 2D, one slice and one level, of the same size and format.
-        unsafe { blit.copyFromTexture_toTexture(source, &target) };
-        blit.endEncoding();
-        commands.presentDrawable(ProtocolObject::from_ref(&*drawable));
-        commands.commit();
-        commands.waitUntilCompleted();
-        if commands.status() == MTLCommandBufferStatus::Error {
-            return Err(krun::DISPLAY_ERR_INTERNAL);
+        let queue = self.setup.queue.clone();
+        self.setup.draw(|target| {
+            // This thread has no autorelease pool of its own.
+            autoreleasepool(|_| {
+                let commands = queue.commandBuffer().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
+                let blit = commands.blitCommandEncoder().ok_or(krun::DISPLAY_ERR_INTERNAL)?;
+                // SAFETY: both textures are 2D, one slice and one level, of the same size and format.
+                unsafe { blit.copyFromTexture_toTexture(texture, target) };
+                blit.endEncoding();
+                commands.commit();
+                commands.waitUntilCompleted();
+                if commands.status() == MTLCommandBufferStatus::Error {
+                    return Err(krun::DISPLAY_ERR_INTERNAL);
+                }
+                Ok(())
+            })
+        })
+    }
+}
+
+impl Setup {
+    /// Has `draw` fill a surface the client owns, waiting for one if the server holds them all,
+    /// and hands it to the server; a surface `draw` failed on is the client's again.
+    fn draw(&self, draw: impl FnOnce(&ProtocolObject<dyn MTLTexture>) -> Result<(), i32>) -> Result<(), i32> {
+        let surface = self.ownership.acquire();
+        match draw(&self.targets[surface]) {
+            Ok(()) => {
+                self.client.frame(surface);
+                Ok(())
+            }
+            Err(error) => {
+                self.ownership.release(surface);
+                Err(error)
+            }
         }
-        Ok(())
-    })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn all_surfaces_are_the_clients_at_first_and_each_is_taken_once() {
+        let ownership = Ownership::new();
+        let mut taken: Vec<_> = (0..SURFACES).map(|_| ownership.acquire()).collect();
+        taken.sort();
+        assert_eq!(taken, (0..SURFACES).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn acquire_waits_for_the_server_to_release_a_surface() {
+        let ownership = Arc::new(Ownership::new());
+        (0..SURFACES).for_each(|_| _ = ownership.acquire());
+        let (tx, rx) = mpsc::channel();
+        let waiter = {
+            let ownership = ownership.clone();
+            std::thread::spawn(move || tx.send(ownership.acquire()).unwrap())
+        };
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "every surface is the server's"
+        );
+        ownership.release(1);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(1));
+        waiter.join().unwrap();
+    }
+
+    #[test]
+    fn a_released_surface_is_taken_again_only_after_the_next_release() {
+        let ownership = Ownership::new();
+        (0..SURFACES).for_each(|_| _ = ownership.acquire());
+        ownership.release(2);
+        assert_eq!(ownership.acquire(), 2);
+        ownership.release(0);
+        ownership.release(2);
+        let mut taken = [ownership.acquire(), ownership.acquire()];
+        taken.sort();
+        assert_eq!(taken, [0, 2]);
+    }
 }

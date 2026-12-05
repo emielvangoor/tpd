@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["tpd", "tpd-demo-client", "tpd-greeter", "tpd-linux", "tpd-session"]
+members = ["tpd", "tpd-demo-client", "tpd-display", "tpd-greeter", "tpd-linux", "tpd-session"]
 
 [profile.release]
 debug = 1

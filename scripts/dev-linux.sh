@@ -19,6 +19,8 @@ pids="$dir/dev.pids"
 gateway=192.168.64.1
 
 stop() {
+    # The test viewer's window (scripts/linux-window.sh), if one is up.
+    launchctl bootout "gui/$(id -u)/dev.tpd.viewer" 2>/dev/null || true
     [ -f "$pids" ] || return 0
     while read -r pid; do kill "$pid" 2>/dev/null || true; done <"$pids"
     rm -f "$pids"

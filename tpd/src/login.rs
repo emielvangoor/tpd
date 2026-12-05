@@ -4,7 +4,7 @@
 //! program tpd starts runs in that session as the user; logout ends it and the greeter returns.
 
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{PipeReader, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -101,6 +101,38 @@ fn error(description: &str) -> Response {
         error_type: ErrorType::Error,
         description: description.to_owned(),
     }
+}
+
+/// Logs each line a child writes to `output` as `name: line`; when the child closes it (it
+/// exited), runs `on_exit`.
+pub fn log_output(
+    handle: &LoopHandle<'static, Tpd>,
+    name: &'static str,
+    output: PipeReader,
+    on_exit: impl FnOnce(&mut Tpd) + 'static,
+) -> Result<()> {
+    let mut pending = Vec::new();
+    let mut on_exit = Some(on_exit);
+    handle
+        .insert_source(Generic::new(output, Interest::READ, Mode::Level), move |_, output, tpd| {
+            let mut chunk = [0u8; 1024];
+            // SAFETY: the pipe is not replaced while registered.
+            let read = unsafe { output.get_mut() }.read(&mut chunk)?;
+            pending.extend_from_slice(&chunk[..read]);
+            while let Some(end) = pending.iter().position(|&b| b == b'\n') {
+                info!("{name}: {}", String::from_utf8_lossy(&pending[..end]));
+                pending.drain(..=end);
+            }
+            if read > 0 {
+                return Ok(PostAction::Continue);
+            }
+            if let Some(on_exit) = on_exit.take() {
+                on_exit(tpd);
+            }
+            Ok(PostAction::Remove)
+        })
+        .map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// Single-quotes `argument` for /bin/sh.
@@ -264,6 +296,10 @@ impl Tpd {
                 login.send(&format!("env WAYLAND_DISPLAY={socket}"));
                 login.send(&format!("env XDG_RUNTIME_DIR={runtime}"));
                 login.send("env XDG_SESSION_TYPE=wayland");
+                // The session's `tpd-linux exec` finds the VM's agent socket.
+                if let Some(linux) = &self.config.linux {
+                    login.send(&format!("env TPD_LINUX_DIR={}", linux.dir.display()));
+                }
                 for entry in &env {
                     login.send(&format!("env {entry}"));
                 }
@@ -407,6 +443,7 @@ impl Tpd {
         }
         if matches!(was, Phase::Running { .. } | Phase::Starting) {
             info!("session ended");
+            self.vm_session_ended();
             self.close_windows();
             if let Err(error) = self.hand_runtime_to(0) {
                 warn!("runtime directory: {error:#}");
@@ -496,31 +533,12 @@ impl Tpd {
             .spawn()
             .with_context(|| format!("start {}", self.config.greeter))?;
         drop(client);
-        let mut pending = Vec::new();
-        self.login
-            .handle
-            .insert_source(
-                Generic::new(output, Interest::READ, Mode::Level),
-                move |_, output, tpd| {
-                    let mut chunk = [0u8; 1024];
-                    // SAFETY: the pipe is not replaced while registered.
-                    let read = unsafe { output.get_mut() }.read(&mut chunk)?;
-                    pending.extend_from_slice(&chunk[..read]);
-                    while let Some(end) = pending.iter().position(|&b| b == b'\n') {
-                        info!("greeter: {}", String::from_utf8_lossy(&pending[..end]));
-                        pending.drain(..=end);
-                    }
-                    if read > 0 {
-                        return Ok(PostAction::Continue);
-                    }
-                    if !matches!(tpd.login.phase, Phase::Starting | Phase::Running { .. }) {
-                        warn!("greeter exited without a login");
-                        tpd.restart_greeter_later();
-                    }
-                    Ok(PostAction::Remove)
-                },
-            )
-            .map_err(|e| e.error)?;
+        log_output(&self.login.handle, "greeter", output, |tpd| {
+            if !matches!(tpd.login.phase, Phase::Starting | Phase::Running { .. }) {
+                warn!("greeter exited without a login");
+                tpd.restart_greeter_later();
+            }
+        })?;
         info!("greeter started: {}", self.config.greeter);
         Ok(())
     }

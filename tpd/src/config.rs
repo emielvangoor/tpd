@@ -9,6 +9,12 @@
 //! layout = "us"
 //! variant = ""
 //! options = "caps:escape"
+//!
+//! # Serve the Linux VM's display (tpd-linux) instead of only Wayland clients.
+//! [linux]
+//! user = "emiel"
+//! dir = "/Users/emiel/.tpd/linux"
+//! dpi = 220
 //! ```
 
 use std::path::PathBuf;
@@ -24,6 +30,26 @@ pub struct Config {
     /// The login screen: a greetd greeter, run as `nobody` while nobody is logged in.
     pub greeter: String,
     pub keyboard: Keyboard,
+    /// Present: tpd runs the Linux VM and shows its display once a session runs.
+    pub linux: Option<Linux>,
+}
+
+/// The Linux VM tpd runs next to the greeter and the session.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Linux {
+    /// The Mac account that owns the VM image and runs the VM (not root: the VM is the
+    /// least-privileged thing tpd starts).
+    pub user: String,
+    /// The image directory (`TPD_LINUX_DIR`): the user's own home is not known to a root daemon.
+    pub dir: PathBuf,
+    /// Pixel density of the panel as the guest's display announces it.
+    #[serde(default = "default_dpi")]
+    pub dpi: u32,
+}
+
+fn default_dpi() -> u32 {
+    220
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -40,6 +66,7 @@ impl Default for Config {
             autostart: Vec::new(),
             greeter: "/usr/local/bin/tpd-greeter".into(),
             keyboard: Keyboard::default(),
+            linux: None,
         }
     }
 }
@@ -78,6 +105,30 @@ mod tests {
         assert_eq!(config.autostart, ["desktop"]);
         assert_eq!(config.greeter, "/usr/local/bin/tpd-greeter");
         assert_eq!(config.keyboard.layout, "de");
+    }
+
+    #[test]
+    fn no_linux_section_means_no_vm() {
+        assert!(toml::from_str::<Config>("autostart = []").unwrap().linux.is_none());
+    }
+
+    #[test]
+    fn linux_section_names_the_vm_owner_and_image() {
+        let config: Config = toml::from_str("[linux]\nuser = \"emiel\"\ndir = \"/Users/emiel/.tpd/linux\"").unwrap();
+        let linux = config.linux.unwrap();
+        assert_eq!(linux.user, "emiel");
+        assert_eq!(linux.dir, std::path::Path::new("/Users/emiel/.tpd/linux"));
+        assert_eq!(linux.dpi, 220);
+
+        let config: Config = toml::from_str("[linux]\nuser = \"u\"\ndir = \"/d\"\ndpi = 192").unwrap();
+        assert_eq!(config.linux.unwrap().dpi, 192);
+    }
+
+    #[test]
+    fn linux_section_needs_user_and_dir() {
+        assert!(toml::from_str::<Config>("[linux]\nuser = \"emiel\"").is_err());
+        assert!(toml::from_str::<Config>("[linux]\ndir = \"/d\"").is_err());
+        assert!(toml::from_str::<Config>("[linux]\nuser = \"u\"\ndir = \"/d\"\nshell = \"x\"").is_err());
     }
 
     #[test]

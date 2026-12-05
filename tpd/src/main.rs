@@ -1,6 +1,7 @@
 //! tpd: the macOS side of the desktop. It owns the display through IOMobileFramebuffer, renders
 //! with Metal, reads keyboards and pointers through IOHIDManager, runs the login, and shows one
-//! fullscreen Wayland window: the greeter, then the session's desktop (nested Hyprland).
+//! fullscreen Wayland window: the greeter, then the session's desktop (nested Hyprland); with a
+//! `[linux]` config section the session's desktop is instead the Linux VM's display (`vm.rs`).
 
 mod config;
 mod dmabuf;
@@ -10,6 +11,7 @@ mod iomfb;
 mod login;
 mod renderer;
 mod state;
+mod vm;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -27,6 +29,7 @@ use crate::handlers::ClientState;
 use crate::iomfb::Framebuffer;
 use crate::renderer::Renderer;
 use crate::state::Tpd;
+use crate::vm::Vm;
 
 /// Where tpd's installer puts the bundled xkeyboard-config database.
 const XKB_ROOT: &str = "/usr/local/share/tpd/xkb";
@@ -83,6 +86,11 @@ fn main() -> Result<()> {
         "WAYLAND_DISPLAY={socket_name} XDG_RUNTIME_DIR={}",
         std::env::var("XDG_RUNTIME_DIR")?
     );
+    let vm = config
+        .linux
+        .as_ref()
+        .map(|linux| Vm::start(linux, &framebuffer, &event_loop.handle()))
+        .transpose()?;
     let mut tpd = Tpd::new(
         display.handle(),
         event_loop.handle(),
@@ -90,6 +98,7 @@ fn main() -> Result<()> {
         config,
         framebuffer,
         renderer,
+        vm,
     )?;
 
     let handle = event_loop.handle();

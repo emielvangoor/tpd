@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds libkrun for macOS into .deps/libkrun as Homebrew's formula does (BLK NET GPU TIMESYNC, a
-# static virglrenderer with Venus) plus INPUT (virtio-input for `tpd-linux run --window`), and
+# static virglrenderer with Venus) plus INPUT (virtio-input for `tpd-linux run --display`), and
 # third_party/libkrun-*.patch. virglrenderer is 1.3.0 with
 # the macOS patches of startergo's Homebrew tap and OmacVM, then tpd's own
 # (third_party/virglrenderer-patches.txt, see third_party/README.md): a current Venus protocol

@@ -6,12 +6,9 @@
 
 use std::ffi::{CStr, c_char, c_void};
 
-use anyhow::{Context, Result, bail, ensure};
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString};
-use objc2_io_surface::{
-    IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceBytesPerRow, kIOSurfaceHeight, kIOSurfacePixelFormat,
-    kIOSurfaceWidth,
-};
+use anyhow::{Result, bail, ensure};
+use objc2_core_foundation::CFRetained;
+use objc2_io_surface::IOSurfaceRef;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -45,8 +42,6 @@ unsafe extern "C" {
     fn IOObjectGetClass(object: u32, class_name: *mut c_char) -> i32;
     fn IOObjectRelease(object: u32) -> i32;
 }
-
-const BGRA: i32 = 0x4247_5241; // 'BGRA'
 
 pub struct Framebuffer {
     handle: Handle,
@@ -123,26 +118,7 @@ impl Framebuffer {
 
     /// A display-sized BGRA surface: a swap source and a Metal render target.
     pub fn make_surface(&self) -> Result<CFRetained<IOSurfaceRef>> {
-        let bytes_per_row = (self.width * 4 + 63) & !63;
-        let keys: [&CFString; 5] = unsafe {
-            [
-                kIOSurfaceWidth,
-                kIOSurfaceHeight,
-                kIOSurfaceBytesPerElement,
-                kIOSurfaceBytesPerRow,
-                kIOSurfacePixelFormat,
-            ]
-        };
-        let values = [
-            CFNumber::new_i64(self.width as i64),
-            CFNumber::new_i64(self.height as i64),
-            CFNumber::new_i32(4),
-            CFNumber::new_i64(bytes_per_row as i64),
-            CFNumber::new_i32(BGRA),
-        ];
-        let values: Vec<&CFNumber> = values.iter().map(|v| &**v).collect();
-        let properties = CFDictionary::from_slices(&keys, &values);
-        unsafe { IOSurfaceRef::new(properties.as_opaque()) }.context("IOSurfaceCreate failed")
+        tpd_display::bgra_surface(self.width as u32, self.height as u32)
     }
 
     /// Puts `surface` full-screen on layer 0.

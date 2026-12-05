@@ -897,6 +897,7 @@ dependencies = [
  "serde_json",
  "smithay",
  "toml",
+ "tpd-display",
  "tracing",
  "tracing-subscriber",
 ]
@@ -909,6 +910,17 @@ dependencies = [
  "libc",
  "wayland-client",
  "wayland-protocols",
+]
+
+[[package]]
+name = "tpd-display"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "block2",
+ "libc",
+ "objc2-core-foundation",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -933,9 +945,12 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
  "objc2-foundation",
+ "objc2-io-surface",
  "objc2-metal",
  "objc2-quartz-core",
+ "tpd-display",
 ]
 
 [[package]]

@@ -52,15 +52,22 @@ flowchart LR
   (`EGL_MESA_image_dma_buf_export`). Apps inside Hyprland present their windows to it as
   dma-bufs, rendered on the GPU in place (no read-back; with a fullscreen animation Hyprland's
   CPU drops from 12% to 2% against `wl_shm` presentation).
-- **Scanout (copy-free, test window)**: Hyprland's DRM backend allocates its output with GBM
-  (Zink on Venus: Metal heaps on the host) and flips them on the virtio-gpu display. libkrun's
+- **Scanout (copy-free)**: Hyprland's DRM backend allocates its output with GBM (Zink on Venus:
+  Metal heaps on the host) and flips them on the virtio-gpu display. libkrun's
   `SET_SCANOUT_BLOB` (ours: `third_party/libkrun-scanout-blob-metal.patch`) hands each flip to
   the display backend as an `id<MTLTexture>` over the heap in the guest's exact layout
-  (`metal-scanout-texture.patch`), kept per buffer. `tpd-linux run --window` (`make window`)
-  blits it into a CAMetalLayer and returns once the GPU is done, so the guest may reuse the
-  buffer. 2880x1800 at 220 dpi gives scale 2; the cursor is drawn into the frame (libkrun has
-  no cursor plane). The whole VM process: ~2% CPU idle, ~22% with continuous workspace
-  animations; over waypipe the Mac side spent 210–230% copying every frame.
+  (`metal-scanout-texture.patch`), kept per buffer. 2880x1800 at 220 dpi gives scale 2; the
+  cursor is drawn into the frame (libkrun has no cursor plane).
+- **Display protocol (`tpd-display`)**: tpd-linux (`run --display <service>`) is an XPC client of
+  whoever shows the display: tpd (`dev.tpd.display`, its launchd job's Mach service) or the test
+  viewer (`tpd-linux view`, a launchd agent, `make window`). The server offers three
+  display-sized IOSurfaces; tpd-linux blits each scanout into one it owns (the one GPU copy,
+  ~0.1 ms, which IOMobileFramebuffer needs anyway: it shows IOSurfaces, not Metal heaps), waits
+  for the GPU, and hands it over; the server hands it back once it is off screen. tpd swaps it
+  to the panel without compositing. Input goes back as evdev events for a keyboard, an absolute
+  pointer and a relative mouse. tpd-linux runs as the user who owns the image, so it stays out
+  of tpd's process (crashes, a sandbox profile later). Measured with the viewer: VM ~19% and
+  viewer ~1% CPU under continuous animation; over waypipe the Mac side spent 210–230%.
 - **Nix**: multi-user Nix in Alpine (daemon started by init, `nixbld` users), a registry pin so
   apps, Hyprland and the GPU drivers share one nixpkgs revision and glibc. Hyprland and its
   programs come from nixpkgs.
@@ -84,16 +91,15 @@ flowchart LR
 | 2 ✅ (probe) | Probe: Hyprland nested through waypipe in the development setup, rendering on the GPU (Zink) | Hyprland 0.57.2 runs nested in tpd, with Ghostty (OpenGL 4.6) inside it. Needed: linux-dmabuf v4 and wl_compositor v6 in tpd, waypipe-darwin's shared memory dma-bufs, GBM through Zink, and Metal resources attachable across Venus contexts |
 | 3 ✅ (guest) | GPU memory export: Venus device memory exported (Metal heaps on the host); the guest gets dma_buf external memory and DRM modifiers; Zink accepts Venus | Zink runs on Venus in the guest: OpenGL 4.6 / ES 3.2 (`eglinfo`), Ghostty on GL; GL textures export as dma-bufs. Host-side hand-over to tpd moves to stage 4 |
 | 4a ✅ (host window) | Copy-free hand-over in a test window: Hyprland on the VM's virtio-gpu display, scanouts as Metal textures, virtio-input from the window | `make window` on this Mac: Hyprland 0.57.2 on its DRM backend at 2880x1800, scale 2; keys (Shift included) and pointer land pixel-exact; ~2% CPU idle, ~22% under continuous animation for the whole VM process ![](../screenshots/scanout-window.png) |
-| 4 | M6, real hardware: tpd on this MacBook (tpd-now), the Linux VM on the same machine, its scanouts on the internal panel and IOHID input on its virtio-input devices | GPU-rendered Hyprland on the internal panel with no copy; built-in keyboard and trackpad; sleep and wake; no watchdog panic |
+| 4b ✅ (viewer + dev guest) | tpd shows the VM: the `tpd-display` protocol; tpd starts the VM as the image's owner (`[linux]` in its config), swaps its frames to the panel, sends IOHID input to it, stops Hyprland at logout | Host: `make window` over XPC between two processes, keys and pointer pixel-exact. Dev guest, with a fake VM client (`tpd-display/examples/fake-vm.rs`): after login tpd swaps its frames to the display, keys, clicks and absolute positions reach it as evdev, logout brings the greeter back and stops Hyprland |
+| 4 | M6, real hardware: tpd on this MacBook (`make host-install`, then `sudo tpd-now`), the Linux VM on the same machine, its scanouts on the internal panel and IOHID input on its virtio-input devices | GPU-rendered Hyprland on the internal panel with no copy; built-in keyboard and trackpad; sleep and wake; no watchdog panic |
 | 5 ✅ (guest) | "tpd now" one-shot takeover | from a logged-in Mac, one command reaches the tpd greeter; a reboot restores macOS. In the guest: from tpdtest's macOS session (Setup Assistant open) `tpd-now` reached tpd's greeter in 1 s, logging in again as tpdtest started the session and Hyprland, idle CPU ~0%, and the reboot brought WindowServer and loginwindow back with nothing disabled |
 | P7 ✅ (guest) | Without `amfi_get_out_of_my_way`: drop the console user from tpd-session, or have configd write it without a restricted entitlement on our side | AMFI stays enforcing; with the console user gone, idle CPU must stay at 0.0% for 10 min. The audiomxd/launchd/configd retry loops (~110% CPU) the console user fixed must not return: each loop gets a root fix or P7 fails and the boot-arg stays. Result (`docs/probes/p7-no-amfi.md`): configd write-protects the console user for entitled writers only, so it is gone; the one loop that returned is inside audiomxd, which the takeover now stops; the Background agents and the greeter session went with the console user. 10 min logged in: nothing above 0.2% |
 
 ## Risks
 
-- Scanout into tpd (stage 4): tpd and tpd-linux are separate processes, and a Metal heap does
-  not cross processes. Either tpd runs libkrun in its own process (`krun_start_enter` takes a
-  thread and exits the process when the VM stops), or tpd hands its swapchain's IOSurfaces to
-  tpd-linux, which blits each scanout into them: the one GPU copy tpd's compositing makes anyway.
+- Real hardware panel (stage 4): tpd releases a VM surface two swaps after it was shown, on the
+  assumption that an IOMobileFramebuffer swap latches within one refresh; a tear would show here.
 - Cursor: libkrun has no cursor plane, so Hyprland redraws the cursor into the frame on every
   pointer move; a cursor plane is ours to add if that costs.
 - Real hardware (stage 4): display controller behaviour, the trackpad without WindowServer's HID

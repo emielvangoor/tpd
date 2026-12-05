@@ -12,6 +12,11 @@
 	<string>/var/log/tpd.log</string>
 	<key>StandardErrorPath</key>
 	<string>/var/log/tpd.log</string>
+	<key>MachServices</key>
+	<dict>
+		<key>dev.tpd.display</key>
+		<true/>
+	</dict>
 	<key>ProcessType</key>
 	<string>Interactive</string>
 </dict>

@@ -20,7 +20,7 @@ APP ?= ghostty
 
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help setup build check up guest linux window linux-image deploy user boot desktop now reboot app log status stop require-guest
+.PHONY: help setup build check up guest linux window host-install linux-image deploy user boot desktop now reboot app log status stop require-guest
 
 help:
 	@echo "make setup         install dependencies, build, create the Linux VM image (once)"
@@ -29,7 +29,8 @@ help:
 	@echo "make up            guest + Linux VM: tpd's login screen in a VM window"
 	@echo "make guest         only start a guest with tpd"
 	@echo "make linux         (re)wire the Linux VM to the running guest; restarts tpd"
-	@echo "make window        the Linux VM in its own window, Hyprland on its display (copy-free path)"
+	@echo "make window        the Linux VM on a display in a viewer window, Hyprland on it (copy-free path)"
+	@echo "make host-install  install tpd on this Mac (SIP off); then 'sudo tpd-now' hands it to tpd"
 	@echo "make linux-image   rebuild the Linux VM image (guest scripts, Nix, GPU drivers)"
 	@echo "make deploy        build and install into the running guest; restarts tpd"
 	@echo "make user          create ACCOUNT/PASSWORD in the guest ($(ACCOUNT) / $(PASSWORD))"
@@ -69,6 +70,10 @@ linux: require-guest
 
 window: build
 	scripts/linux-window.sh
+
+# Stage 4: tpd on this Mac itself (scripts/host-install.sh); `sudo tpd-now` starts it.
+host-install:
+	scripts/host-install.sh
 
 # The guest scripts, Nix and the GPU drivers live in the image: rebuild it after changing them.
 linux-image: build

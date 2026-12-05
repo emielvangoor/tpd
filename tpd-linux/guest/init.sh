@@ -3,7 +3,7 @@
 # - the Nix daemon, which builds and installs apps for user tpd;
 # - the user session for `tpd`: a D-Bus session bus and the Wayland display wayland-0, served by
 #   `waypipe server`, which forwards every client to tpd's waypipe client on vsock port 6000;
-# - udevd and seatd, for Hyprland on the virtio-gpu display (`tpd-linux run --window`): libinput
+# - udevd and seatd, for Hyprland on the virtio-gpu display (`tpd-linux run --display`): libinput
 #   and aquamarine take device properties from udev, seatd hands out the DRM and input devices;
 # - app launches on vsock port 6001: each connection carries one command line for
 #   tpd-linux-launch.

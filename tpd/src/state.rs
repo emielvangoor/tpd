@@ -32,6 +32,7 @@ use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState, get_dmabuf};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{ToplevelSurface, XdgShellState};
 use smithay::wayland::shm::{ShmState, with_buffer_contents};
+use tpd_display::ServerEvent;
 use tracing::warn;
 
 use crate::config::Config;
@@ -40,6 +41,7 @@ use crate::input::InputEvent;
 use crate::iomfb::Framebuffer;
 use crate::login::Login;
 use crate::renderer::{Placement, Renderer, Texture};
+use crate::vm::Vm;
 
 const BACKGROUND: [f64; 4] = [0.08, 0.09, 0.11, 1.0];
 /// Linux BTN_LEFT; HID button n maps to BTN_LEFT + n - 1 (left, right, middle).
@@ -81,6 +83,8 @@ pub struct Tpd {
     pub output: Output,
     framebuffer: Framebuffer,
     renderer: Renderer,
+    /// The Linux VM's display, with a `[linux]` config section.
+    vm: Option<Vm>,
 
     /// Every toplevel, oldest first: the last one is shown, fullscreen, and has the keyboard.
     windows: Vec<Window>,
@@ -112,6 +116,7 @@ impl Tpd {
         config: Config,
         framebuffer: Framebuffer,
         renderer: Renderer,
+        vm: Option<Vm>,
     ) -> Result<Self> {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&display, "seat0");
@@ -174,6 +179,7 @@ impl Tpd {
             config,
             framebuffer,
             renderer,
+            vm,
             windows: Vec::new(),
             textures: HashMap::new(),
             dmabuf_mappings: HashMap::new(),
@@ -253,6 +259,13 @@ impl Tpd {
     // MARK: input
 
     pub fn handle_input(&mut self, event: InputEvent) {
+        if self.showing_vm() {
+            let vm = self.vm.as_mut().expect("showing_vm implies a VM");
+            if vm.input(event) {
+                self.logout();
+            }
+            return;
+        }
         let time = self.now();
         let serial = SERIAL_COUNTER.next_serial();
         match event {
@@ -358,6 +371,32 @@ impl Tpd {
         if logout.is_some() {
             self.intercepted_keys.insert(code);
             self.logout();
+        }
+    }
+
+    // MARK: the VM
+
+    /// The panel shows the VM's surfaces, and its input goes to the VM: a session runs and the
+    /// VM has drawn something. Before login and after logout tpd composites its own clients.
+    fn showing_vm(&self) -> bool {
+        self.login.session_running() && self.vm.as_ref().is_some_and(Vm::shows)
+    }
+
+    /// An event from the VM's display server, forwarded from its XPC queue.
+    pub fn vm_event(&mut self, event: ServerEvent) {
+        let session = self.login.session_running();
+        if let Some(vm) = &mut self.vm
+            && vm.event(event, session)
+        {
+            self.needs_redraw = true;
+        }
+    }
+
+    /// The session ended: the VM lets go of its input and stops the session's desktop.
+    pub fn vm_session_ended(&mut self) {
+        if let Some(vm) = &mut self.vm {
+            vm.session_ended(&self.handle);
+            self.needs_redraw = true;
         }
     }
 
@@ -550,8 +589,21 @@ impl Tpd {
     }
 
     fn tick(&mut self) -> Result<()> {
+        if self.showing_vm() {
+            // The VM's own frame goes on the panel as it is; Wayland clients underneath get no
+            // frame callbacks and idle.
+            let vm = self.vm.as_mut().expect("showing_vm implies a VM");
+            vm.present(&self.framebuffer)?;
+            self.needs_redraw = false;
+            return Ok(());
+        }
         self.redraw()?;
         self.needs_redraw = false;
+        if let Some(vm) = &mut self.vm {
+            vm.composited();
+            // The VM's last surfaces only go back with further swaps.
+            self.needs_redraw = vm.holds_surfaces();
+        }
         // Clients that committed get their frame callback; idle ones are not woken.
         self.send_frames();
         self.textures

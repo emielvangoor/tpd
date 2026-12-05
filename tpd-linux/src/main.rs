@@ -1,12 +1,18 @@
 //! tpd-linux: the headless Linux VM that runs the desktop for tpd (libkrun, Alpine Linux + Nix).
 //!
-//! The session's desktop, Hyprland, runs under `waypipe server` in the VM and reaches a `waypipe
-//! client` next to tpd, which shows it fullscreen; Linux apps run inside Hyprland.
+//! The session's desktop, Hyprland, runs in the VM; Linux apps run inside Hyprland. It reaches tpd
+//! either through a display (`run --display`: the VM's virtio-gpu scanouts are drawn into tpd's
+//! surfaces, input comes back as virtio-input) or, in development, a `waypipe server` in the VM
+//! and a `waypipe client` next to tpd.
 //!
 //!   tpd-linux create              build ~/.tpd/linux/root.img (Alpine, Nix, GPU drivers, Hyprland)
 //!   tpd-linux run                 boot it; vsock 6000 → $DIR/waypipe.sock, $DIR/agent.sock → 6001
-//!   tpd-linux run --window        also give the VM a 2880x1800 display (Retina) in a window of
-//!                                 this process, with keyboard and pointer from the window
+//!   tpd-linux run --display <service>
+//!                                 also give the VM the display of the server on the launchd Mach
+//!                                 service <service> (tpd, or `view`) and its input devices
+//!   tpd-linux view --service <name>
+//!                                 the test viewer: serves a 2880x1800 (Retina) display in a
+//!                                 window; run it as a launchd job whose MachServices has <name>
 //!   tpd-linux exec <command…>     run a command in the VM's session (through the agent)
 //!   tpd-linux relay <from> <to>   forward connections: unix:PATH or tcp:HOST:PORT on either side
 //!
@@ -18,8 +24,10 @@ mod display;
 mod input;
 mod keymap;
 mod krun;
+mod link;
+mod mac_input;
 mod relay;
-mod window;
+mod viewer;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -46,11 +54,26 @@ const GUEST_FILES: [(&str, &str); 12] = [
     ("session.sh", include_str!("../guest/session.sh")),
     ("hyprland.lua", include_str!("../guest/hyprland.lua")),
     ("gpu-flake.nix", include_str!("../guest/gpu/flake.nix")),
-    ("mesa-venus-blob-alignment.patch", include_str!("../guest/gpu/mesa-venus-blob-alignment.patch")),
-    ("mesa-wsi-wayland-native-usage.patch", include_str!("../guest/gpu/mesa-wsi-wayland-native-usage.patch")),
-    ("mesa-zink-linear-modifier-usage.patch", include_str!("../guest/gpu/mesa-zink-linear-modifier-usage.patch")),
-    ("mesa-zink-kopper-window-destroyed.patch", include_str!("../guest/gpu/mesa-zink-kopper-window-destroyed.patch")),
-    ("aquamarine-wayland-buffer-scale.patch", include_str!("../guest/gpu/aquamarine-wayland-buffer-scale.patch")),
+    (
+        "mesa-venus-blob-alignment.patch",
+        include_str!("../guest/gpu/mesa-venus-blob-alignment.patch"),
+    ),
+    (
+        "mesa-wsi-wayland-native-usage.patch",
+        include_str!("../guest/gpu/mesa-wsi-wayland-native-usage.patch"),
+    ),
+    (
+        "mesa-zink-linear-modifier-usage.patch",
+        include_str!("../guest/gpu/mesa-zink-linear-modifier-usage.patch"),
+    ),
+    (
+        "mesa-zink-kopper-window-destroyed.patch",
+        include_str!("../guest/gpu/mesa-zink-kopper-window-destroyed.patch"),
+    ),
+    (
+        "aquamarine-wayland-buffer-scale.patch",
+        include_str!("../guest/gpu/aquamarine-wayland-buffer-scale.patch"),
+    ),
 ];
 
 fn dir() -> Result<PathBuf> {
@@ -172,10 +195,12 @@ fn gpu_window() -> Result<u64> {
     Ok(((63_488 - ram_rounded_mib) << 20).min(host_memory()?))
 }
 
-/// Boots the root disk and runs the launch agent until the VM is shut down; with `windowed`, the
-/// VM's display and input are a window of this process, else its desktop reaches tpd through
+/// Boots the root disk and runs the launch agent until the VM is shut down; with a display
+/// `service`, the VM's display and input are that server's, else its desktop reaches tpd through
 /// waypipe. The guest learns which from TPD_LINUX_DISPLAY (init.sh).
-fn run(windowed: bool) -> Result<()> {
+fn run(display: Option<&str>) -> Result<()> {
+    // Before the VM is configured: it takes its display's size from the server.
+    let link = display.map(link::Link::connect).transpose()?;
     let dir = dir()?;
     let image = dir.join("root.img");
     ensure!(image.exists(), "no {}: run `tpd-linux create` first", image.display());
@@ -184,27 +209,31 @@ fn run(windowed: bool) -> Result<()> {
     let vm = krun::Vm::new(CPUS, RAM_MIB)?;
     vm.disk("root", path_str(&image)?)?;
     vm.root_disk_remount("/dev/vda", "ext4")?;
-    if !windowed {
+    if link.is_none() {
         vm.vsock_port(WAYPIPE_PORT, path_str(&dir.join("waypipe.sock"))?, false)?;
     }
     vm.vsock_port(AGENT_PORT, path_str(&agent)?, true)?;
     vm.console_output(path_str(&dir.join("console.log"))?)?;
     vm.gpu_venus(gpu_window()?)?;
     let tz = format!("TZ={}", host_time_zone()?);
-    let display = if windowed { "TPD_LINUX_DISPLAY=virtio-gpu" } else { "TPD_LINUX_DISPLAY=waypipe" };
+    let display_env = if link.is_some() {
+        "TPD_LINUX_DISPLAY=virtio-gpu"
+    } else {
+        "TPD_LINUX_DISPLAY=waypipe"
+    };
+    if let Some(link) = link {
+        link.attach(&vm)?;
+    }
     vm.exec(
         "/usr/local/libexec/tpd-linux-init",
         &[],
-        &["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", &tz, display],
+        &["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", &tz, display_env],
     )?;
     eprintln!(
         "tpd-linux: booting {} (console: {})",
         image.display(),
         dir.join("console.log").display()
     );
-    if windowed {
-        return window::run(vm);
-    }
     match vm.start()? {}
 }
 
@@ -226,15 +255,20 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("create") => create(),
-        Some("run") if args.len() == 1 => krun::ensure_kernel_on_path().and_then(|()| run(false)),
-        Some("run") if args[1..] == ["--window"] => krun::ensure_kernel_on_path().and_then(|()| run(true)),
+        Some("run") if args.len() == 1 => krun::ensure_kernel_on_path().and_then(|()| run(None)),
+        Some("run") if args.len() == 3 && args[1] == "--display" => {
+            krun::ensure_kernel_on_path().and_then(|()| run(Some(&args[2])))
+        }
+        Some("view") if args.len() == 3 && args[1] == "--service" => viewer::run(&args[2]),
         Some("exec") => exec(&args[1..]),
         Some("relay") if args.len() == 3 => relay::serve(&args[1], &args[2]),
         Some("vm-bootstrap") if args.len() == 3 => {
             krun::ensure_kernel_on_path().and_then(|()| vm_bootstrap(&args[1], &args[2]))
         }
         _ => {
-            eprintln!("usage: tpd-linux create | run [--window] | exec <command…> | relay <from> <to>");
+            eprintln!(
+                "usage: tpd-linux create | run [--display <service>] | view --service <name> | exec <command…> | relay <from> <to>"
+            );
             std::process::exit(2);
         }
     }

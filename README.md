@@ -76,6 +76,7 @@ flowchart LR
 | Apps installed with Nix (`nix profile add nixpkgs#…`) share the GPU drivers' glibc | ✅ |
 | Idle Linux VM with Hyprland | ~0.3% host CPU |
 | Hyprland's output without a copy: virtio-gpu scanouts as Metal textures, virtio-input back (`make window`) | ✅ (test window) |
+| tpd runs the VM and shows its frames on the display, IOHID input to it (`tpd-display` over XPC) | ✅ (viewer, dev guest with a fake VM) |
 | Real hardware: internal panel, keyboard and trackpad, sleep | stage 4 |
 | "tpd now": hand a logged-in Mac to tpd until the next reboot (`tpd-now`) | ✅ (guest) |
 
@@ -139,7 +140,8 @@ The golden macOS guest every clone starts from is built once per macOS version
 |---|---|
 | `make deploy` | build and install tpd into the running guest (restarts tpd) |
 | `make linux` | restart the Linux VM and wire it to the guest (restarts tpd) |
-| `make window` | the Linux VM in a window of its own on this Mac, Hyprland on its display (the copy-free path) |
+| `make window` | the Linux VM shown by a viewer window on this Mac, Hyprland on its display (the copy-free path, over the same protocol as tpd) |
+| `make host-install` | install tpd on this Mac (SIP off) for stage 4; `sudo tpd-now` then hands the Mac to it until the next reboot |
 | `make linux-image` | rebuild the Linux VM image: Alpine, Nix, the patched Mesa, Hyprland (~20–30 min) |
 | `make app APP=…` | start an app in the session's Hyprland |
 | `make desktop` / `make now` | boot the guest to the macOS desktop / tpd now: hand it to tpd until its next reboot |
