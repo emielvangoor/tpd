@@ -142,6 +142,7 @@ The golden macOS guest every clone starts from is built once per macOS version
 | `make linux` | restart the Linux VM and wire it to the guest (restarts tpd) |
 | `make window` | the Linux VM shown by a viewer window on this Mac, Hyprland on its display (the copy-free path, over the same protocol as tpd) |
 | `make host-install` | install tpd on this Mac (SIP off) for stage 4; `sudo tpd-now` then hands the Mac to it until the next reboot |
+| `make host-uninstall` | remove everything `host-install` put on this Mac: launchd job, binaries, PAM file, config, the Input Monitoring grant (from the macOS desktop; SIP stays as it is) |
 | `make linux-image` | rebuild the Linux VM image: Alpine, Nix, the patched Mesa, Hyprland (~20–30 min) |
 | `make app APP=…` | start an app in the session's Hyprland |
 | `make desktop` / `make now` | boot the guest to the macOS desktop / tpd now: hand it to tpd until its next reboot |
