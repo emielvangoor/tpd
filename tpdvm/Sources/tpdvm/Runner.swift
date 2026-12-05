@@ -11,6 +11,7 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
     private let recovery: Bool
     private let headless: Bool
     private let onExit: (Int32) -> Void
+    private var configuration: VZVirtualMachineConfiguration!
     private var machine: VZVirtualMachine!
     private var window: NSWindow?
     private var view: VZVirtualMachineView?
@@ -27,7 +28,8 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
     /// Never returns: the process exits when the VM stops.
     func run() throws -> Never {
         try FileManager.default.createDirectory(at: Paths.share, withIntermediateDirectories: true)
-        machine = VZVirtualMachine(configuration: try bundle.makeConfiguration())
+        configuration = try bundle.makeConfiguration()
+        machine = VZVirtualMachine(configuration: configuration)
         machine.delegate = self
 
         let app = NSApplication.shared
@@ -54,9 +56,16 @@ final class Runner: NSObject, VZVirtualMachineDelegate, NSWindowDelegate {
         let view = VZVirtualMachineView()
         view.virtualMachine = machine
         view.capturesSystemKeys = true
-        view.automaticallyReconfiguresDisplay = true
+        // The guest keeps the display size it booted with (Configuration.swift): the window shows
+        // it at the screen's scale, 1:1 in fullscreen.
+        view.automaticallyReconfiguresDisplay = false
+        // makeConfiguration made exactly one display, sized by this screen.
+        let scale = NSScreen.screens[0].backingScaleFactor
+        let display = (configuration.graphicsDevices[0] as! VZMacGraphicsDeviceConfiguration).displays[0]
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 800),
+            contentRect: NSRect(x: 0, y: 0,
+                                width: CGFloat(display.widthInPixels) / scale,
+                                height: CGFloat(display.heightInPixels) / scale),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false

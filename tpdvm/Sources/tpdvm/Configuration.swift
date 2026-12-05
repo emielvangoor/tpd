@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Virtualization
 
@@ -25,8 +26,15 @@ extension VMBundle {
         platform.machineIdentifier = machineIdentifier
         platform.auxiliaryStorage = VZMacAuxiliaryStorage(url: auxiliaryStorage)
 
+        // The guest's display is this Mac's fullscreen area (below the notch) at its native pixels
+        // and density: a fullscreen window shows it 1:1, and tpd and Hyprland pick scale 2. It is
+        // one fixed mode: no WindowServer in the guest would follow a resize.
+        guard let screen = NSScreen.screens.first else {
+            throw HarnessError("no screen to size the guest's display by")
+        }
+        let fullscreen = NSSize(width: screen.frame.width, height: screen.frame.height - screen.safeAreaInsets.top)
         let graphics = VZMacGraphicsDeviceConfiguration()
-        graphics.displays = [VZMacGraphicsDisplayConfiguration(widthInPixels: 2560, heightInPixels: 1600, pixelsPerInch: 144)]
+        graphics.displays = [VZMacGraphicsDisplayConfiguration(for: screen, sizeInPoints: fullscreen)]
 
         let network = VZVirtioNetworkDeviceConfiguration()
         network.attachment = VZNATNetworkDeviceAttachment()

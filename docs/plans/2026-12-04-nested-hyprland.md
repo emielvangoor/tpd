@@ -56,8 +56,10 @@ flowchart LR
   Metal heaps on the host) and flips them on the virtio-gpu display. libkrun's
   `SET_SCANOUT_BLOB` (ours: `third_party/libkrun-scanout-blob-metal.patch`) hands each flip to
   the display backend as an `id<MTLTexture>` over the heap in the guest's exact layout
-  (`metal-scanout-texture.patch`), kept per buffer. 2880x1800 at 220 dpi gives scale 2; the
-  cursor is drawn into the frame (libkrun has no cursor plane).
+  (`metal-scanout-texture.patch`), kept per buffer. The display is the screen's native pixels
+  (the viewer's: its fullscreen area below the notch, shown 1:1 in fullscreen); 220 dpi gives
+  scale 2. The cursor is drawn into the frame (libkrun has no cursor plane). The macOS dev guest
+  is sized the same way (tpdvm), so tpd and its nested Hyprland are 1:1 in a fullscreen window.
 - **Display protocol (`tpd-display`)**: tpd-linux (`run --display <service>`) is an XPC client of
   whoever shows the display: tpd (`dev.tpd.display`, its launchd job's Mach service) or the test
   viewer (`tpd-linux view`, a launchd agent, `make window`). The server offers three

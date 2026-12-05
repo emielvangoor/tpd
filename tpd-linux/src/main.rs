@@ -13,8 +13,9 @@
 //!                                 service <service> (tpd, or `view`) and its input devices
 //!   tpd-linux update              upgrade the image's GPU drivers and Hyprland in place
 //!   tpd-linux view --service <name>
-//!                                 the test viewer: serves a 2880x1800 (Retina) display in a
-//!                                 window; run it as a launchd job whose MachServices has <name>
+//!                                 the test viewer: serves this Mac's fullscreen area at native
+//!                                 pixels (1:1 in fullscreen) in a window; run it as a launchd job
+//!                                 whose MachServices has <name>
 //!   tpd-linux exec <command…>     run a command in the VM's session (through the agent)
 //!   tpd-linux relay <from> <to>   forward connections: unix:PATH or tcp:HOST:PORT on either side
 //!

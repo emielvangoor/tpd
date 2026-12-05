@@ -16,8 +16,9 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask, NSEventType, NSView,
-    NSWindow, NSWindowDidResignKeyNotification, NSWindowStyleMask, NSWindowWillCloseNotification,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask, NSEventType, NSScreen,
+    NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDidResignKeyNotification, NSWindowStyleMask,
+    NSWindowWillCloseNotification,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue, NSPoint, NSRect, NSSize, ns_string};
@@ -27,10 +28,6 @@ use tpd_display::{DisplayConfig, InputEvent, SURFACES, Server, ServerEvent, bgra
 
 use crate::mac_input::{Keyboard, Location, Pointer};
 
-/// The content size in points, a Retina-sized desktop on any Mac.
-const POINTS: (u32, u32) = (1440, 900);
-/// The window's scale, so the surfaces are 2880x1800 pixels and the guest's desktop runs at scale 2.
-const SCALE: u32 = 2;
 /// The density the guest is told: a Retina MacBook panel's, at which Hyprland (like macOS) picks
 /// scale 2; at 192 dpi it picked 1.5.
 const DPI: u32 = 220;
@@ -161,11 +158,19 @@ pub fn run(service: &str) -> Result<()> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
+    // The window is this Mac's fullscreen area (below the notch) and the display its native pixels:
+    // fullscreen shows the guest 1:1, and Hyprland runs at the screen's scale.
+    let screen = NSScreen::screens(mtm).firstObject().context("no screen")?;
+    let points = NSSize::new(
+        screen.frame().size.width,
+        screen.frame().size.height - screen.safeAreaInsets().top,
+    );
+    let scale = screen.backingScaleFactor();
     // SAFETY: the style and backing are valid values; `alloc` makes a window for init to fill.
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             mtm.alloc(),
-            NSRect::new(NSPoint::ZERO, NSSize::new(POINTS.0 as f64, POINTS.1 as f64)),
+            NSRect::new(NSPoint::ZERO, points),
             NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable,
             NSBackingStoreType::Buffered,
             false,
@@ -175,6 +180,7 @@ pub fn run(service: &str) -> Result<()> {
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(ns_string!("tpd-linux"));
     window.setAcceptsMouseMovedEvents(true);
+    window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
     let view = window.contentView().context("a window has a content view")?;
     view.setWantsLayer(true);
     let layer = view.layer().context("a layer-backed view has a layer")?;
@@ -182,8 +188,8 @@ pub fn run(service: &str) -> Result<()> {
     layer.setOpaque(true);
 
     let config = DisplayConfig {
-        width: POINTS.0 * SCALE,
-        height: POINTS.1 * SCALE,
+        width: (points.width * scale) as u32,
+        height: (points.height * scale) as u32,
         dpi: DPI,
     };
     let surfaces = (0..SURFACES)
