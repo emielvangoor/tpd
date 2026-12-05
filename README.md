@@ -27,7 +27,7 @@ flowchart LR
     G["virglrenderer (Venus) on KosmicKrisp: Vulkan on Metal"]
   end
   subgraph VM["Linux VM (Alpine + Nix)"]
-    H["Hyprland (nested Wayland backend)"]
+    H["Hyprland (DRM backend)"]
     A["Ghostty, Firefox, …"]
     Z["Mesa: Zink (OpenGL 4.6) on Venus (Vulkan)"]
   end
@@ -36,8 +36,8 @@ flowchart LR
   H --> Z
   Z -- "virtio-gpu" --> G
   G --> GPU["Apple GPU"]
-  H -- "waypipe (dev) / zero-copy (stage 4)" --> T
-  T -- "keys, pointer" --> H
+  H -- "virtio-gpu scanout: Metal textures, no copy" --> T
+  T -- "virtio-input keys, pointer" --> H
   T --> S
   K --> VM
 ```
@@ -54,10 +54,11 @@ flowchart LR
   `tpd-session` creates the session loginwindow would, minus the console user: PAM, audit
   session, the user's launchd domain, unlocked keychain ([P5](docs/probes/p5-session.md)).
   Every phase idles at 0.0% CPU.
-- **The desktop is Hyprland, nested.** A headless Linux VM (libkrun) runs Hyprland on its Wayland
-  backend as one fullscreen client of tpd. Hyprland owns every keybind; tpd keeps only
-  Ctrl+Alt+Backspace (log out). tpd itself offers nothing but what Hyprland's backend binds:
-  `wl_compositor` 6, `wl_shm`, linux-dmabuf, xdg-shell and `wl_seat`.
+- **The desktop is Hyprland, in a VM.** A Linux VM (libkrun) runs Hyprland on its DRM backend,
+  on the VM's virtio-gpu display: each flip reaches the Mac as a Metal texture over the guest's
+  memory, and keyboard and pointer go back as virtio-input devices. Hyprland owns every keybind;
+  tpd keeps only Ctrl+Alt+Backspace (log out). In development, where tpd runs in a macOS guest
+  that cannot run the VM, Hyprland nests in tpd through waypipe instead.
 - **The GPU path.** Apps in the VM render with Mesa's Venus (Vulkan) and Zink (OpenGL 4.6 / ES 3.2
   on Venus). libkrun's virtio-gpu hands the Vulkan commands to virglrenderer on the Mac, which runs
   them on KosmicKrisp, Mesa's Vulkan driver on Metal. Apps present to Hyprland as dma-bufs that the
@@ -74,7 +75,7 @@ flowchart LR
 | Apps present to Hyprland as GPU dma-bufs, no read-back | ✅ |
 | Apps installed with Nix (`nix profile add nixpkgs#…`) share the GPU drivers' glibc | ✅ |
 | Idle Linux VM with Hyprland | ~0.3% host CPU |
-| Hyprland's output to tpd without a copy (cross-domain, Metal memory) | stage 4 |
+| Hyprland's output without a copy: virtio-gpu scanouts as Metal textures, virtio-input back (`make window`) | ✅ (test window) |
 | Real hardware: internal panel, keyboard and trackpad, sleep | stage 4 |
 | "tpd now": hand a logged-in Mac to tpd until the next reboot (`tpd-now`) | ✅ (guest) |
 
@@ -82,6 +83,11 @@ flowchart LR
 
 *es2gears (OpenGL ES through Zink on Venus) presenting to Hyprland as a dma-buf, next to
 Ghostty.*
+
+![Hyprland on the VM's virtio-gpu display, in tpd-linux's test window](docs/screenshots/scanout-window.png)
+
+*`make window`: Hyprland on its DRM backend, each frame a Metal texture over the guest's memory,
+keyboard and pointer through virtio-input.*
 
 The full plan, decisions and risks are in
 [docs/plans/2026-12-04-nested-hyprland.md](docs/plans/2026-12-04-nested-hyprland.md).
@@ -94,8 +100,8 @@ the failure it fixes, in [third_party/README.md](third_party/README.md). The mai
 | Where | What |
 |---|---|
 | KosmicKrisp (Mesa's Vulkan on Metal) | RGB32 texel buffers on Apple GPUs before family 11 (needed for OpenGL 4.x through Zink); transform feedback (upstream MR) |
-| virglrenderer 1.3.0 | dma-buf emulation with Metal heaps and the emulated LINEAR modifier; Metal resources shared across Venus contexts; Metal heap blobs mapped without a Vulkan import (a residency-set leak that killed the VM after ~70 min) |
-| libkrun | host-visible GPU memory mapping on macOS |
+| virglrenderer 1.3.0 | dma-buf emulation with Metal heaps and the emulated LINEAR modifier; Metal resources shared across Venus contexts; Metal heap blobs mapped without a Vulkan import (a residency-set leak that killed the VM after ~70 min); scanout textures in the guest's exact layout |
+| libkrun | host-visible GPU memory mapping on macOS; `SET_SCANOUT_BLOB` with scanouts handed to the display as Metal textures |
 | Mesa in the VM | Venus blob alignment for libkrun; Zink's LINEAR modifier usage for dma-buf import and export; the Wayland WSI advertising only usage a native dma-buf image can have; Zink waiting for a window's in-flight presents before it goes |
 | aquamarine (Hyprland's backend library) | the Wayland backend renders at the parent's preferred buffer scale |
 | waypipe-darwin | dma-bufs recreated in shared memory on macOS |
@@ -133,6 +139,7 @@ The golden macOS guest every clone starts from is built once per macOS version
 |---|---|
 | `make deploy` | build and install tpd into the running guest (restarts tpd) |
 | `make linux` | restart the Linux VM and wire it to the guest (restarts tpd) |
+| `make window` | the Linux VM in a window of its own on this Mac, Hyprland on its display (the copy-free path) |
 | `make linux-image` | rebuild the Linux VM image: Alpine, Nix, the patched Mesa, Hyprland (~20–30 min) |
 | `make app APP=…` | start an app in the session's Hyprland |
 | `make desktop` / `make now` | boot the guest to the macOS desktop / tpd now: hand it to tpd until its next reboot |

@@ -5,6 +5,8 @@
 //!
 //!   tpd-linux create              build ~/.tpd/linux/root.img (Alpine, Nix, GPU drivers, Hyprland)
 //!   tpd-linux run                 boot it; vsock 6000 → $DIR/waypipe.sock, $DIR/agent.sock → 6001
+//!   tpd-linux run --window        also give the VM a 2880x1800 display (Retina) in a window of
+//!                                 this process, with keyboard and pointer from the window
 //!   tpd-linux exec <command…>     run a command in the VM's session (through the agent)
 //!   tpd-linux relay <from> <to>   forward connections: unix:PATH or tcp:HOST:PORT on either side
 //!
@@ -12,8 +14,12 @@
 //! where tpd's WAYLAND_DISPLAY is. `TPD_LINUX_DIR` overrides ~/.tpd/linux; `TPD_LINUX_AGENT`
 //! (unix:PATH or tcp:HOST:PORT) overrides the agent address for `exec`.
 
+mod display;
+mod input;
+mod keymap;
 mod krun;
 mod relay;
+mod window;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -166,8 +172,10 @@ fn gpu_window() -> Result<u64> {
     Ok(((63_488 - ram_rounded_mib) << 20).min(host_memory()?))
 }
 
-/// Boots the root disk and runs the launch agent until the VM is shut down.
-fn run() -> Result<()> {
+/// Boots the root disk and runs the launch agent until the VM is shut down; with `windowed`, the
+/// VM's display and input are a window of this process, else its desktop reaches tpd through
+/// waypipe. The guest learns which from TPD_LINUX_DISPLAY (init.sh).
+fn run(windowed: bool) -> Result<()> {
     let dir = dir()?;
     let image = dir.join("root.img");
     ensure!(image.exists(), "no {}: run `tpd-linux create` first", image.display());
@@ -176,21 +184,27 @@ fn run() -> Result<()> {
     let vm = krun::Vm::new(CPUS, RAM_MIB)?;
     vm.disk("root", path_str(&image)?)?;
     vm.root_disk_remount("/dev/vda", "ext4")?;
-    vm.vsock_port(WAYPIPE_PORT, path_str(&dir.join("waypipe.sock"))?, false)?;
+    if !windowed {
+        vm.vsock_port(WAYPIPE_PORT, path_str(&dir.join("waypipe.sock"))?, false)?;
+    }
     vm.vsock_port(AGENT_PORT, path_str(&agent)?, true)?;
     vm.console_output(path_str(&dir.join("console.log"))?)?;
     vm.gpu_venus(gpu_window()?)?;
     let tz = format!("TZ={}", host_time_zone()?);
+    let display = if windowed { "TPD_LINUX_DISPLAY=window" } else { "TPD_LINUX_DISPLAY=waypipe" };
     vm.exec(
         "/usr/local/libexec/tpd-linux-init",
         &[],
-        &["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", &tz],
+        &["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", &tz, display],
     )?;
     eprintln!(
         "tpd-linux: booting {} (console: {})",
         image.display(),
         dir.join("console.log").display()
     );
+    if windowed {
+        return window::run(vm);
+    }
     match vm.start()? {}
 }
 
@@ -212,14 +226,15 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("create") => create(),
-        Some("run") => krun::ensure_kernel_on_path().and_then(|()| run()),
+        Some("run") if args.len() == 1 => krun::ensure_kernel_on_path().and_then(|()| run(false)),
+        Some("run") if args[1..] == ["--window"] => krun::ensure_kernel_on_path().and_then(|()| run(true)),
         Some("exec") => exec(&args[1..]),
         Some("relay") if args.len() == 3 => relay::serve(&args[1], &args[2]),
         Some("vm-bootstrap") if args.len() == 3 => {
             krun::ensure_kernel_on_path().and_then(|()| vm_bootstrap(&args[1], &args[2]))
         }
         _ => {
-            eprintln!("usage: tpd-linux create | run | exec <command…> | relay <from> <to>");
+            eprintln!("usage: tpd-linux create | run [--window] | exec <command…> | relay <from> <to>");
             std::process::exit(2);
         }
     }

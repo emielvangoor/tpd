@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds libkrun for macOS into .deps/libkrun as Homebrew's formula does (BLK NET GPU TIMESYNC, a
-# static virglrenderer with Venus), plus third_party/libkrun-*.patch. virglrenderer is 1.3.0 with
+# static virglrenderer with Venus) plus INPUT (virtio-input for `tpd-linux run --window`), and
+# third_party/libkrun-*.patch. virglrenderer is 1.3.0 with
 # the macOS patches of startergo's Homebrew tap and OmacVM, then tpd's own
 # (third_party/virglrenderer-patches.txt, see third_party/README.md): a current Venus protocol
 # (Vulkan 1.4, what Zink needs) and Metal memory export, emulating dma-buf for the guest.
@@ -139,7 +140,7 @@ done
 mkdir -p "$src/libkrun/.empty"
 # rutabaga links virglrenderer statically; Cargo does not notice the rebuilt library.
 cargo clean -q --release -p krun-rutabaga-gfx --manifest-path "$src/libkrun/Cargo.toml"
-PKG_CONFIG_PATH="$virgl/prefix/lib/pkgconfig:$PKG_CONFIG_PATH" make -C "$src/libkrun" BLK=1 NET=1 GPU=1 TIMESYNC=1 \
+PKG_CONFIG_PATH="$virgl/prefix/lib/pkgconfig:$PKG_CONFIG_PATH" make -C "$src/libkrun" BLK=1 NET=1 GPU=1 TIMESYNC=1 INPUT=1 \
     CC_LINUX="zig cc -target aarch64-linux-musl" SYSROOT_LINUX="$src/libkrun/.empty"
 rm -rf "$out"
 make -C "$src/libkrun" PREFIX="$out" install

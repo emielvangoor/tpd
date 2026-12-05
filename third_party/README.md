@@ -26,7 +26,7 @@ pinned commit with two patches:
 ## libkrun (patch only)
 
 `scripts/build-libkrun.sh` builds libkrun 1.19.8 the way Homebrew's formula does, linked
-statically against its own virglrenderer, libepoxy and SPIRV-Tools, plus three patches:
+statically against its own virglrenderer, libepoxy and SPIRV-Tools, plus four patches:
 
 - `libkrun-tsi-dgram-connected.patch`: with libkrunfw 5.6.4 (guest kernel 6.12.115) the guest
   kernel drops replies to connected UDP sockets that TSI proxies, because libkrun sends them from
@@ -41,6 +41,12 @@ statically against its own virglrenderer, libepoxy and SPIRV-Tools, plus three p
   tell the guest that blobs can be shared with other virtio devices as dma-bufs. Venus then asked
   for cross-device blobs, which virglrenderer cannot make on macOS, so every exportable allocation
   was refused once before its retry. Off on macOS.
+- `libkrun-scanout-blob-metal.patch`: `SET_SCANOUT_BLOB` panicked as unimplemented, and a
+  display backend only got CPU copies of 2D resources (`transfer_read` per flush). A blob
+  scanout now reaches the backend as an `id<MTLTexture>` over the guest's memory: a display
+  feature `KRUN_DISPLAY_FEATURE_METAL_TEXTURE` with `present_texture`, the texture made by
+  virglrenderer's `virgl_renderer_create_handle_for_scanout` and kept per resource until it is
+  unreferenced. Hyprland's frames are shown without a copy this way.
 
 ## virglrenderer (patch only)
 
@@ -61,6 +67,9 @@ virglrenderer 1.3.0 with the patches in `virglrenderer-patches.txt`, applied in 
   set and commits the set only on a queue submit, which that device never makes, so the set grew
   with every mapping until Metal aborted the VM ("Unable to add allocation to set, current
   resource count: 841568"). The mapping is now the contents of a buffer over the heap.
+- tpd's own: `metal-scanout-texture.patch`. `virgl_renderer_create_handle_for_scanout` ignored
+  the plane offset, realigned the row stride and swapped BGRA to RGBA; the texture now aliases
+  the guest's pixels exactly, or is refused when Metal cannot lay a linear texture over them.
 
 libepoxy 1.5.10 is built with EGL (`libepoxy-macos-egl.patch`: libepoxy compiles its EGL code on
 Apple only for X11); virglrenderer's build needs the EGL entry points, which Venus never calls.

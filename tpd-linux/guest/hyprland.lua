@@ -1,13 +1,17 @@
--- Hyprland in tpd: the desktop of a tpd session, nested in tpd's fullscreen window. Installed as
--- /etc/skel/.config/hypr/hyprland.lua; ~/.config/hypr/hyprland.lua is the user's copy.
+-- Hyprland in tpd: the desktop of a tpd session, on the VM's virtio-gpu display or nested in
+-- tpd's fullscreen window. Installed as /etc/skel/.config/hypr/hyprland.lua;
+-- ~/.config/hypr/hyprland.lua is the user's copy.
 -- Logging out is tpd's Ctrl+Alt+Backspace (Hyprland exiting on its own leaves an empty session).
 -- Reference: Hyprland's example, $hyprland/share/hypr/hyprland.lua.
 
 local terminal = "ghostty"
 local menu     = "fuzzel"
 
--- tpd's window: its size, at the scale tpd prefers.
+-- The display (or tpd's window): its size, at the scale its DPI asks for.
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })
+
+-- libkrun's virtio-gpu has no cursor plane: the cursor is drawn into the frame.
+hl.config({ cursor = { no_hardware_cursors = 1 } })
 
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")

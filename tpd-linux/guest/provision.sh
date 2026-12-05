@@ -5,7 +5,7 @@ set -eu
 
 apk update
 apk add --no-progress \
-    socat dbus tzdata jq \
+    socat dbus tzdata jq eudev seatd \
     firefox \
     mesa-dri-gallium font-dejavu font-noto-cjk adwaita-icon-theme \
     nix
@@ -13,9 +13,11 @@ adduser -D -u 1000 -s /bin/sh tpd
 
 # Nix, multi-user: Alpine's package sets up the daemon's build users and admits group nix; user
 # tpd installs apps without root (`nix profile add nixpkgs#ghostty`). Group render opens the
-# GPU's render node.
+# GPU's render node; group seat may ask seatd for the display and input devices (Hyprland on the
+# virtio-gpu display).
 addgroup tpd nix
 addgroup tpd render
+addgroup tpd seat
 echo "experimental-features = nix-command flakes" >>/etc/nix/nix.conf
 
 # The GPU drivers (/etc/tpd-linux/gpu: Mesa's Venus and Zink, patched), as a system profile that

@@ -1,0 +1,433 @@
+--- a/src/display/libkrun_display.h
++++ b/src/display/libkrun_display.h
+@@ -40,6 +40,12 @@
+ #define KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER 1
+ 
+ /**
++ * tpd: blob scanouts are presented as Metal textures over the guest's memory, without a copy.
++ * If supported, the implementation must also provide `present_texture`.
++ */
++#define KRUN_DISPLAY_FEATURE_METAL_TEXTURE 2
++
++/**
+  * Called to create a display instance.
+  *
+  * Arguments:
+@@ -146,6 +152,22 @@
+ typedef int32_t (*krun_display_present_frame_fn)(void *instance, uint32_t scanout_id, uint32_t frame_id, const struct krun_rect* damage_area);
+ 
+ /**
++ * tpd: presents a blob scanout (SET_SCANOUT_BLOB) as a Metal texture over the guest's memory.
++ *
++ * Arguments:
++ *  "instance"    - userdata set by `krun_display_create`, represents this/self argument
++ *  "scanout_id"  - The identifier of the scanout, configured by `configure_scanout`.
++ *  "texture"     - An id<MTLTexture> of the configured scanout size, borrowed for this call. The
++ *                  guest's GPU writes into it are complete; the implementation must finish its
++ *                  own reads before returning, since the guest reuses the buffer afterwards.
++ *  "damage_area" - (Optional) The area that changed since the previous frame; NULL means all.
++ *
++ * Returns:
++ *  Zero on success or a negative error code (KRUN_DISPLAY_ERR_*) otherwise.
++ */
++typedef int32_t (*krun_display_present_texture_fn)(void *instance, uint32_t scanout_id, void *texture, const struct krun_rect* damage_area);
++
++/**
+  * Defines the set of callbacks for a display implementation.
+  * This structure holds function pointers that a display backend implements to integrate with the libkrun.
+  *
+@@ -168,6 +190,7 @@
+     krun_display_configure_scanout_fn   configure_scanout; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+     krun_display_alloc_frame_fn         alloc_frame; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
+     krun_display_present_frame_fn       present_frame; // Required by KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER
++    krun_display_present_texture_fn     present_texture; // tpd: required by KRUN_DISPLAY_FEATURE_METAL_TEXTURE
+ };
+ 
+ union krun_display_vtable {
+--- a/src/display/src/lib.rs
++++ b/src/display/src/lib.rs
+@@ -20,6 +20,8 @@
+ bitflags! {
+     pub struct DisplayFeatures: u64 {
+         const BASIC_FRAMEBUFFER = header::KRUN_DISPLAY_FEATURE_BASIC_FRAMEBUFFER as u64;
++        /// tpd: blob scanouts as Metal textures (present_texture).
++        const METAL_TEXTURE = header::KRUN_DISPLAY_FEATURE_METAL_TEXTURE as u64;
+     }
+ }
+ 
+--- a/src/display/src/c_to_rust.rs
++++ b/src/display/src/c_to_rust.rs
+@@ -130,6 +130,19 @@
+             }
+         }
+     }
++
++    fn present_texture(
++        &mut self,
++        scanout_id: u32,
++        texture: *mut c_void,
++        rect: Option<&Rect>,
++    ) -> Result<(), DisplayBackendError> {
++        into_rust_result! {
++            method_call!{
++                self.present_texture(scanout_id, texture, rect.map(|r| r as *const _).unwrap_or(null()))
++            }
++        }
++    }
+ }
+ 
+ #[derive(Copy, Clone)]
+@@ -183,6 +196,12 @@
+                     error!("Missing required methods for BASIC_FRAMEBUFFER");
+                     return false;
+                 }
++            } else if feature.contains(DisplayFeatures::METAL_TEXTURE) {
++                // SAFETY: BASIC_FRAMEBUFFER is required above, so the union field is the one set.
++                if unsafe { self.vtable.basic_framebuffer.present_texture.is_none() } {
++                    error!("Missing required method present_texture for METAL_TEXTURE");
++                    return false;
++                }
+             } else {
+                 warn!("Unknown display features ({feature:x}) will be ignored")
+             }
+--- a/src/display/src/rust_to_c.rs
++++ b/src/display/src/rust_to_c.rs
+@@ -33,6 +33,16 @@
+         frame_id: u32,
+         rect: Option<&Rect>,
+     ) -> Result<(), DisplayBackendError>;
++
++    /// tpd: a blob scanout as an id<MTLTexture> (KRUN_DISPLAY_FEATURE_METAL_TEXTURE).
++    fn present_texture(
++        &mut self,
++        _scanout_id: u32,
++        _texture: *mut c_void,
++        _rect: Option<&Rect>,
++    ) -> Result<(), DisplayBackendError> {
++        Err(DisplayBackendError::MethodNotSupported)
++    }
+ }
+ 
+ pub trait IntoDisplayBackend<T: Sync> {
+@@ -144,6 +154,7 @@
+                     present_frame: Some(present_frame::<I>),
+                     alloc_frame: Some(alloc_frame::<I>),
+                     disable_scanout: Some(disable_scanout_fb::<I>),
++                    present_texture: None,
+                 },
+             },
+         }
+--- a/src/rutabaga_gfx/src/rutabaga_core.rs
++++ b/src/rutabaga_gfx/src/rutabaga_core.rs
+@@ -193,6 +193,12 @@
+         Err(RutabagaError::Unsupported)
+     }
+ 
++    /// tpd: a Metal texture over the blob resource's memory in the given layout, for scanout.
++    #[cfg(target_os = "macos")]
++    fn scanout_texture(&self, _resource_id: u32, _layout: ScanoutLayout) -> RutabagaResult<ScanoutTexture> {
++        Err(RutabagaError::Unsupported)
++    }
++
+     /// Implementations must map the blob resource on success.  This is typically done by
+     /// glMapBufferRange(...) or vkMapMemory.
+     fn map(&self, _resource_id: u32) -> RutabagaResult<RutabagaMapping> {
+@@ -886,6 +892,20 @@
+             .ok_or(RutabagaError::SpecViolation("no map ptr available"))
+     }
+ 
++    /// tpd: a Metal texture over the blob resource's memory in the given layout, for scanout.
++    #[cfg(target_os = "macos")]
++    pub fn scanout_texture(&self, resource_id: u32, layout: ScanoutLayout) -> RutabagaResult<ScanoutTexture> {
++        let resource = self
++            .resources
++            .get(&resource_id)
++            .ok_or(RutabagaError::InvalidResourceId)?;
++        let component = self
++            .components
++            .get(&calculate_component(resource.component_mask)?)
++            .ok_or(RutabagaError::InvalidComponent)?;
++        component.scanout_texture(resource_id, layout)
++    }
++
+     /// Returns the `vulkan_info` of the blob resource, which consists of the physical device
+     /// index and memory index associated with the resource.
+     pub fn vulkan_info(&self, resource_id: u32) -> RutabagaResult<VulkanInfo> {
+--- a/src/rutabaga_gfx/src/rutabaga_utils.rs
++++ b/src/rutabaga_gfx/src/rutabaga_utils.rs
+@@ -682,3 +682,40 @@
+ pub type RutabagaFenceHandler = RutabagaHandler<RutabagaFence>;
+ 
+ pub type RutabagaDebugHandler = RutabagaHandler<RutabagaDebug>;
++
++/// tpd: an `id<MTLTexture>` over a blob resource's memory, for scanout without a copy (macOS).
++/// The renderer that made it releases it on drop.
++pub struct ScanoutTexture {
++    texture: *mut c_void,
++    release: unsafe fn(*mut c_void),
++}
++
++impl ScanoutTexture {
++    /// # Safety
++    /// `texture` must be an owned `id<MTLTexture>` that `release` releases exactly once.
++    pub unsafe fn new(texture: *mut c_void, release: unsafe fn(*mut c_void)) -> ScanoutTexture {
++        ScanoutTexture { texture, release }
++    }
++
++    pub fn as_ptr(&self) -> *mut c_void {
++        self.texture
++    }
++}
++
++impl Drop for ScanoutTexture {
++    fn drop(&mut self) {
++        // SAFETY: the texture is owned and released only here (ScanoutTexture::new).
++        unsafe { (self.release)(self.texture) }
++    }
++}
++
++/// tpd: where a scanout's pixels lie in a blob (virtio-gpu SET_SCANOUT_BLOB): size, virtio
++/// format, first plane's row stride and offset in bytes.
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub struct ScanoutLayout {
++    pub width: u32,
++    pub height: u32,
++    pub format: u32,
++    pub stride: u32,
++    pub offset: u32,
++}
+--- a/src/rutabaga_gfx/src/virgl_renderer.rs
++++ b/src/rutabaga_gfx/src/virgl_renderer.rs
+@@ -817,4 +817,32 @@
+         ret_to_res(ret)?;
+         Ok(Box::new(VirglRendererContext { ctx_id }))
+     }
++
++    /// tpd: virglrenderer's Metal texture over a heap blob, in the guest's layout
++    /// (third_party/virglrenderer/metal-scanout-texture.patch).
++    #[cfg(target_os = "macos")]
++    fn scanout_texture(&self, resource_id: u32, layout: ScanoutLayout) -> RutabagaResult<ScanoutTexture> {
++        unsafe fn release(texture: *mut c_void) {
++            unsafe { virgl_renderer_release_handle_for_scanout(VIRGL_NATIVE_HANDLE_METAL_TEXTURE, texture) }
++        }
++        let mut texture: *mut c_void = null_mut();
++        // SAFETY: virglrenderer is initialized; it writes the handle only when returning its type.
++        let kind = unsafe {
++            virgl_renderer_create_handle_for_scanout(
++                resource_id,
++                layout.width,
++                layout.height,
++                layout.format,
++                0,
++                layout.stride,
++                layout.offset,
++                &mut texture,
++            )
++        };
++        if kind != VIRGL_NATIVE_HANDLE_METAL_TEXTURE {
++            return Err(RutabagaError::Unsupported);
++        }
++        // SAFETY: the handle is a texture we own until virgl_renderer_release_handle_for_scanout.
++        Ok(unsafe { ScanoutTexture::new(texture, release) })
++    }
+ }
+--- a/src/rutabaga_gfx/src/generated/virgl_renderer_bindings.rs
++++ b/src/rutabaga_gfx/src/generated/virgl_renderer_bindings.rs
+@@ -445,3 +445,19 @@
+ extern "C" {
+     pub fn virgl_renderer_context_get_poll_fd(ctx_id: u32) -> ::std::os::raw::c_int;
+ }
++pub const VIRGL_NATIVE_HANDLE_METAL_TEXTURE: u32 = 2;
++extern "C" {
++    pub fn virgl_renderer_create_handle_for_scanout(
++        res_id: u32,
++        width: u32,
++        height: u32,
++        virgl_format: u32,
++        padding: u32,
++        stride: u32,
++        offset: u32,
++        handle: *mut *mut ::std::os::raw::c_void,
++    ) -> u32;
++}
++extern "C" {
++    pub fn virgl_renderer_release_handle_for_scanout(type_: u32, handle: *mut ::std::os::raw::c_void);
++}
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -10,8 +10,8 @@
+ use super::super::Queue as VirtQueue;
+ use super::protocol::GpuResponse::*;
+ use super::protocol::{
+-    GpuResponse, GpuResponsePlaneInfo, VirtioGpuResult, VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE,
+-    VIRTIO_GPU_BLOB_MEM_HOST3D, VIRTIO_GPU_MAX_SCANOUTS,
++    virtio_gpu_set_scanout_blob, GpuResponse, GpuResponsePlaneInfo, VirtioGpuResult,
++    VIRTIO_GPU_BLOB_FLAG_CREATE_GUEST_HANDLE, VIRTIO_GPU_BLOB_MEM_HOST3D, VIRTIO_GPU_MAX_SCANOUTS,
+ };
+ #[cfg(target_os = "macos")]
+ use crossbeam_channel::{unbounded, Sender};
+@@ -27,9 +27,11 @@
+ use rutabaga_gfx::RUTABAGA_MEM_HANDLE_TYPE_SHM;
+ use rutabaga_gfx::{
+     ResourceCreate3D, ResourceCreateBlob, Rutabaga, RutabagaBuilder, RutabagaChannel,
+-    RutabagaFence, RutabagaFenceHandler, RutabagaIovec, RutabagaResult, Transfer3D,
++    RutabagaFence, RutabagaFenceHandler, RutabagaIovec, RutabagaResult, ScanoutLayout, Transfer3D,
+     RUTABAGA_CHANNEL_TYPE_WAYLAND, RUTABAGA_MAP_CACHE_MASK,
+ };
++#[cfg(target_os = "macos")]
++use rutabaga_gfx::ScanoutTexture;
+ use rutabaga_gfx::{RutabagaDescriptor, RutabagaFromRawDescriptor};
+ #[cfg(target_os = "linux")]
+ use rutabaga_gfx::{
+@@ -147,6 +149,8 @@
+     resource_id: u32,
+     width: u32,
+     height: u32,
++    /// tpd: set by SET_SCANOUT_BLOB: where the scanout's pixels lie in the blob.
++    blob: Option<ScanoutLayout>,
+ }
+ 
+ pub struct VirtioGpu {
+@@ -158,6 +162,10 @@
+     scanouts: [Option<VirtioGpuScanout>; VIRTIO_GPU_MAX_SCANOUTS as usize],
+     displays: Box<[DisplayInfo]>,
+     display_backend: DisplayBackendInstance,
++    /// tpd: each blob scanout resource's Metal texture, kept across flushes (the guest flips
++    /// between a few buffers) and released before the resource.
++    #[cfg(target_os = "macos")]
++    scanout_textures: BTreeMap<u32, (ScanoutLayout, ScanoutTexture)>,
+ }
+ 
+ impl VirtioGpu {
+@@ -361,6 +369,8 @@
+             display_backend,
+             #[cfg(target_os = "macos")]
+             map_sender,
++            #[cfg(target_os = "macos")]
++            scanout_textures: Default::default(),
+         }
+     }
+ 
+@@ -434,6 +444,8 @@
+             return Err(ErrUnspec);
+         }
+ 
++        #[cfg(target_os = "macos")]
++        self.scanout_textures.remove(&resource_id);
+         if resource.rutabaga_external_mapping {
+             self.rutabaga.unmap(resource_id)?;
+         }
+@@ -442,12 +454,29 @@
+         Ok(OkNoData)
+     }
+ 
++    /// tpd: a blob resource as scanout (SET_SCANOUT_BLOB). The display backend shows it as a
++    /// Metal texture over the guest's memory (KRUN_DISPLAY_FEATURE_METAL_TEXTURE), with no copy.
++    #[cfg(target_os = "macos")]
++    pub fn set_scanout_blob(&mut self, info: virtio_gpu_set_scanout_blob) -> VirtioGpuResult {
++        let layout = ScanoutLayout {
++            width: info.r.width,
++            height: info.r.height,
++            format: info.format,
++            stride: info.strides[0],
++            offset: info.offsets[0]
++                + info.r.y * info.strides[0]
++                + info.r.x * ResourceFormat::BYTES_PER_PIXEL as u32,
++        };
++        self.set_scanout(info.scanout_id, info.resource_id, info.r.width, info.r.height, Some(layout))
++    }
++
+     pub fn set_scanout(
+         &mut self,
+         scanout_id: u32,
+         resource_id: u32,
+         width: u32,
+         height: u32,
++        blob: Option<ScanoutLayout>,
+     ) -> VirtioGpuResult {
+         let scanout = self
+             .scanouts
+@@ -480,7 +509,12 @@
+             .ok_or(ErrInvalidResourceId)?;
+         resource.scanouts.enable(scanout_id);
+ 
+-        let Some(format) = resource.format else {
++        // A blob is untyped: SET_SCANOUT_BLOB names its format.
++        let format = match blob {
++            Some(layout) => ResourceFormat::try_from(layout.format).ok(),
++            None => resource.format,
++        };
++        let Some(format) = format else {
+             warn!("Cannot use resource {resource_id} with unknown format for scanout");
+             return Err(ErrUnspec);
+         };
+@@ -503,6 +537,7 @@
+             resource_id,
+             width,
+             height,
++            blob,
+         });
+         Ok(OkNoData)
+     }
+@@ -546,6 +581,11 @@
+             let Some(Some(scanout)) = self.scanouts.get(scanout_id as usize) else {
+                 continue;
+             };
++            #[cfg(target_os = "macos")]
++            if let Some(layout) = scanout.blob {
++                self.present_blob(scanout_id, resource_id, layout, &rect)?;
++                continue;
++            }
+             let (frame_id, buffer) = self.display_backend.alloc_frame(scanout_id)?;
+             let read = Self::read_2d_resource(&mut self.rutabaga, resource, scanout, buffer);
+             // Present the frame even if the read failed: the display API has no
+@@ -568,6 +608,29 @@
+         Ok(OkNoData)
+     }
+ 
++    /// tpd: presents a blob scanout as a Metal texture over the resource's memory.
++    #[cfg(target_os = "macos")]
++    fn present_blob(
++        &mut self,
++        scanout_id: u32,
++        resource_id: u32,
++        layout: ScanoutLayout,
++        rect: &Rect,
++    ) -> VirtioGpuResult {
++        let cached = matches!(self.scanout_textures.get(&resource_id), Some((l, _)) if *l == layout);
++        if !cached {
++            let texture = self.rutabaga.scanout_texture(resource_id, layout).map_err(|e| {
++                log::error!("No scanout texture for resource {resource_id} ({layout:?}): {e}");
++                ErrUnspec
++            })?;
++            self.scanout_textures.insert(resource_id, (layout, texture));
++        }
++        let (_, texture) = &self.scanout_textures[&resource_id];
++        self.display_backend
++            .present_texture(scanout_id, texture.as_ptr(), Some(rect))?;
++        Ok(OkNoData)
++    }
++
+     pub fn display_info(&self) -> VirtioGpuResult {
+         let display_info = self
+             .displays
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -154,6 +154,7 @@
+                 info.resource_id,
+                 info.r.width,
+                 info.r.height,
++                None,
+             ),
+             GpuCommand::ResourceFlush(info) => {
+                 let rect = Rect {
+@@ -335,6 +336,9 @@
+                     mem,
+                 )
+             }
++            #[cfg(target_os = "macos")]
++            GpuCommand::SetScanoutBlob(info) => virtio_gpu.set_scanout_blob(info),
++            #[cfg(not(target_os = "macos"))]
+             GpuCommand::SetScanoutBlob(_info) => {
+                 panic!("virtio_gpu: GpuCommand::SetScanoutBlob unimplemented");
+             }

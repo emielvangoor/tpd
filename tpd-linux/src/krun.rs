@@ -1,6 +1,6 @@
 //! The parts of libkrun's C API (libkrun.h, 1.19) that tpd-linux uses.
 
-use std::ffi::{CString, c_char};
+use std::ffi::{CString, c_char, c_void};
 
 use anyhow::{Result, bail, ensure};
 
@@ -21,7 +21,158 @@ unsafe extern "C" {
     fn krun_add_vsock_port2(ctx: u32, port: u32, filepath: *const c_char, listen: bool) -> i32;
     fn krun_set_console_output(ctx: u32, filepath: *const c_char) -> i32;
     fn krun_set_gpu_options2(ctx: u32, virgl_flags: u32, shm_size: u64) -> i32;
+    fn krun_set_display_backend(ctx: u32, backend: *const DisplayBackend, backend_size: usize) -> i32;
+    fn krun_add_display(ctx: u32, width: u32, height: u32) -> i32;
+    fn krun_display_set_dpi(ctx: u32, display_id: u32, dpi: u32) -> i32;
+    fn krun_add_input_device(
+        ctx: u32,
+        config: *const InputConfig,
+        config_size: usize,
+        events: *const InputEventProvider,
+        events_size: usize,
+    ) -> i32;
     fn krun_start_enter(ctx: u32) -> i32;
+}
+
+/// `create` of every libkrun backend: writes the instance, then returns 0 or a negative error.
+type CreateFn =
+    Option<unsafe extern "C" fn(instance: *mut *mut c_void, userdata: *const c_void, reserved: *const c_void) -> i32>;
+
+/// `create` for backends whose instance exists before libkrun asks for it: the instance is the
+/// `create_userdata`.
+pub unsafe extern "C" fn adopt_userdata(instance: *mut *mut c_void, userdata: *const c_void, _: *const c_void) -> i32 {
+    // SAFETY: libkrun passes a valid out pointer.
+    unsafe { *instance = userdata.cast_mut() };
+    0
+}
+
+// libkrun_display.h. The vtable union has one member, so it is that member here.
+
+pub const DISPLAY_FEATURE_BASIC_FRAMEBUFFER: u64 = 1;
+pub const DISPLAY_FEATURE_METAL_TEXTURE: u64 = 2;
+pub const DISPLAY_ERR_INTERNAL: i32 = -1;
+pub const DISPLAY_ERR_INVALID_SCANOUT_ID: i32 = -3;
+pub const DISPLAY_ERR_INVALID_PARAM: i32 = -4;
+pub const DISPLAY_FORMAT_B8G8R8A8_UNORM: u32 = 1;
+pub const DISPLAY_FORMAT_B8G8R8X8_UNORM: u32 = 2;
+
+#[repr(C)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[repr(C)]
+pub struct DisplayVtable {
+    pub destroy: Option<unsafe extern "C" fn(instance: *mut c_void) -> i32>,
+    pub disable_scanout: Option<unsafe extern "C" fn(instance: *mut c_void, scanout_id: u32) -> i32>,
+    pub configure_scanout: Option<
+        unsafe extern "C" fn(
+            instance: *mut c_void,
+            scanout_id: u32,
+            display_width: u32,
+            display_height: u32,
+            width: u32,
+            height: u32,
+            format: u32,
+        ) -> i32,
+    >,
+    pub alloc_frame: Option<
+        unsafe extern "C" fn(
+            instance: *mut c_void,
+            scanout_id: u32,
+            buffer: *mut *mut u8,
+            buffer_size: *mut usize,
+        ) -> i32,
+    >,
+    pub present_frame:
+        Option<unsafe extern "C" fn(instance: *mut c_void, scanout_id: u32, frame_id: u32, damage: *const Rect) -> i32>,
+    /// An `id<MTLTexture>` (borrowed) of the scanout size, BGRA8Unorm; METAL_TEXTURE only.
+    pub present_texture: Option<
+        unsafe extern "C" fn(instance: *mut c_void, scanout_id: u32, texture: *mut c_void, damage: *const Rect) -> i32,
+    >,
+}
+
+#[repr(C)]
+pub struct DisplayBackend {
+    pub features: u64,
+    pub create_userdata: *const c_void,
+    pub create: CreateFn,
+    pub vtable: DisplayVtable,
+}
+
+// libkrun_input.h
+
+pub const INPUT_CONFIG_FEATURE_QUERY: u64 = 1;
+pub const INPUT_EVENT_PROVIDER_FEATURE_QUEUE: u64 = 1;
+pub const INPUT_ERR_INVALID_PARAM: i32 = -4;
+
+/// A Linux input event as virtio-input carries it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputEvent {
+    pub type_: u16,
+    pub code: u16,
+    pub value: u32,
+}
+
+#[repr(C)]
+pub struct InputDeviceIds {
+    pub bustype: u16,
+    pub vendor: u16,
+    pub product: u16,
+    pub version: u16,
+}
+
+#[repr(C)]
+pub struct InputAbsInfo {
+    pub min: u32,
+    pub max: u32,
+    pub fuzz: u32,
+    pub flat: u32,
+    pub res: u32,
+}
+
+#[repr(C)]
+pub struct InputConfigVtable {
+    pub destroy: Option<unsafe extern "C" fn(instance: *mut c_void) -> i32>,
+    pub query_device_name:
+        Option<unsafe extern "C" fn(instance: *mut c_void, name_buf: *mut u8, name_buf_len: usize) -> i32>,
+    pub query_serial_name:
+        Option<unsafe extern "C" fn(instance: *mut c_void, name_buf: *mut u8, name_buf_len: usize) -> i32>,
+    pub query_device_ids: Option<unsafe extern "C" fn(instance: *mut c_void, ids: *mut InputDeviceIds) -> i32>,
+    pub query_event_capabilities: Option<
+        unsafe extern "C" fn(instance: *mut c_void, event_type: u8, bitmap_buf: *mut u8, bitmap_buf_len: usize) -> i32,
+    >,
+    pub query_abs_info:
+        Option<unsafe extern "C" fn(instance: *mut c_void, abs_axis: u8, abs_info: *mut InputAbsInfo) -> i32>,
+    pub query_properties:
+        Option<unsafe extern "C" fn(instance: *mut c_void, bitmap_buf: *mut u8, bitmap_buf_len: usize) -> i32>,
+}
+
+#[repr(C)]
+pub struct InputConfig {
+    pub features: u64,
+    pub create_userdata: *const c_void,
+    pub create: CreateFn,
+    pub vtable: InputConfigVtable,
+}
+
+#[repr(C)]
+pub struct InputEventProviderVtable {
+    pub destroy: Option<unsafe extern "C" fn(instance: *mut c_void) -> i32>,
+    pub get_ready_efd: Option<unsafe extern "C" fn(instance: *mut c_void) -> i32>,
+    pub next_event: Option<unsafe extern "C" fn(instance: *mut c_void, out_event: *mut InputEvent) -> i32>,
+}
+
+#[repr(C)]
+pub struct InputEventProvider {
+    pub features: u64,
+    pub create_userdata: *const c_void,
+    pub create: CreateFn,
+    pub vtable: InputEventProviderVtable,
 }
 
 fn check(what: &str, result: i32) -> Result<()> {
@@ -141,6 +292,33 @@ impl Vm {
     pub fn console_output(&self, path: &str) -> Result<()> {
         check("krun_set_console_output", unsafe {
             krun_set_console_output(self.ctx, c(path).as_ptr())
+        })
+    }
+
+    /// A virtio-gpu display of `width`x`height` pixels at `dpi`, shown by `backend` (which libkrun
+    /// copies, but whose `create_userdata` must outlive the VM).
+    pub fn display(&self, width: u32, height: u32, dpi: u32, backend: &DisplayBackend) -> Result<()> {
+        let id = unsafe { krun_add_display(self.ctx, width, height) };
+        check("krun_add_display", id)?;
+        check("krun_display_set_dpi", unsafe {
+            krun_display_set_dpi(self.ctx, id as u32, dpi)
+        })?;
+        check("krun_set_display_backend", unsafe {
+            krun_set_display_backend(self.ctx, backend, size_of::<DisplayBackend>())
+        })
+    }
+
+    /// A virtio-input device: `config` describes it, `events` delivers its events (both copied by
+    /// libkrun; their `create_userdata` must outlive the VM).
+    pub fn input_device(&self, config: &InputConfig, events: &InputEventProvider) -> Result<()> {
+        check("krun_add_input_device", unsafe {
+            krun_add_input_device(
+                self.ctx,
+                config,
+                size_of::<InputConfig>(),
+                events,
+                size_of::<InputEventProvider>(),
+            )
         })
     }
 

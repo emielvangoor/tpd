@@ -153,3 +153,4 @@ omacvm/virgl-scanout-iosurface.patch
 # Then tpd's own (third_party/virglrenderer/).
 tpd/venus-dma-buf-emulation.patch
 tpd/metal-heap-map.patch
+tpd/metal-scanout-texture.patch

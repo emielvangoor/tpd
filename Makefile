@@ -20,7 +20,7 @@ APP ?= ghostty
 
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help setup build check up guest linux linux-image deploy user boot desktop now reboot app log status stop require-guest
+.PHONY: help setup build check up guest linux window linux-image deploy user boot desktop now reboot app log status stop require-guest
 
 help:
 	@echo "make setup         install dependencies, build, create the Linux VM image (once)"
@@ -29,6 +29,7 @@ help:
 	@echo "make up            guest + Linux VM: tpd's login screen in a VM window"
 	@echo "make guest         only start a guest with tpd"
 	@echo "make linux         (re)wire the Linux VM to the running guest; restarts tpd"
+	@echo "make window        the Linux VM in its own window, Hyprland on its display (copy-free path)"
 	@echo "make linux-image   rebuild the Linux VM image (guest scripts, Nix, GPU drivers)"
 	@echo "make deploy        build and install into the running guest; restarts tpd"
 	@echo "make user          create ACCOUNT/PASSWORD in the guest ($(ACCOUNT) / $(PASSWORD))"
@@ -65,6 +66,9 @@ guest:
 
 linux: require-guest
 	scripts/dev-linux.sh $(GUEST)
+
+window: build
+	scripts/linux-window.sh
 
 # The guest scripts, Nix and the GPU drivers live in the image: rebuild it after changing them.
 linux-image: build
