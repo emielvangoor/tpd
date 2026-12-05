@@ -6,15 +6,21 @@
 //! and a `waypipe client` next to tpd.
 //!
 //!   tpd-linux create              build ~/.tpd/linux/root.img (Alpine, Nix, GPU drivers, Hyprland)
-//!   tpd-linux run                 boot it; vsock 6000 → $DIR/waypipe.sock, $DIR/agent.sock → 6001
+//!   tpd-linux run                 boot it; vsock 6000 → $DIR/waypipe.sock, $DIR/agent.sock → 6001,
+//!                                 6002 → $DIR/stats.sock (the Mac's figures for `tpd-stats`)
 //!   tpd-linux run --display <service>
 //!                                 also give the VM the display of the server on the launchd Mach
 //!                                 service <service> (tpd, or `view`) and its input devices
+//!   tpd-linux update              upgrade the image's GPU drivers and Hyprland in place
 //!   tpd-linux view --service <name>
 //!                                 the test viewer: serves a 2880x1800 (Retina) display in a
 //!                                 window; run it as a launchd job whose MachServices has <name>
 //!   tpd-linux exec <command…>     run a command in the VM's session (through the agent)
 //!   tpd-linux relay <from> <to>   forward connections: unix:PATH or tcp:HOST:PORT on either side
+//!
+//! Every boot attaches $DIR/home.img (made on first use) for /home/tpd, which `create` never
+//! touches, and shares tpd-linux/guest from this checkout at /tpd: init.sh and the session's
+//! scripts are the repo's, without a new image.
 //!
 //! The VM's waypipe connections need `waypipe --compress none -s $DIR/waypipe.sock client` running
 //! where tpd's WAYLAND_DISPLAY is. `TPD_LINUX_DIR` overrides ~/.tpd/linux; `TPD_LINUX_AGENT`
@@ -27,6 +33,7 @@ mod krun;
 mod link;
 mod mac_input;
 mod relay;
+mod stats;
 mod viewer;
 
 use std::path::{Path, PathBuf};
@@ -44,14 +51,15 @@ const RAM_MIB: u32 = 4096;
 const WAYPIPE_PORT: u32 = 6000;
 /// Host → guest: the launch agent.
 const AGENT_PORT: u32 = 6001;
+/// Guest → host: `tpd-stats`, the Mac's figures (stats.rs).
+const STATS_PORT: u32 = 6002;
+/// What `run` shares with the guest at /tpd: init.sh and everything it uses, read at every boot.
+const GUEST_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/guest");
 
 /// Files `create` copies into the bootstrap root; bootstrap.sh installs them into the image.
-const GUEST_FILES: [(&str, &str); 12] = [
+const GUEST_FILES: [(&str, &str); 9] = [
     ("bootstrap.sh", include_str!("../guest/bootstrap.sh")),
     ("provision.sh", include_str!("../guest/provision.sh")),
-    ("init.sh", include_str!("../guest/init.sh")),
-    ("launch.sh", include_str!("../guest/launch.sh")),
-    ("session.sh", include_str!("../guest/session.sh")),
     ("hyprland.lua", include_str!("../guest/hyprland.lua")),
     ("gpu-flake.nix", include_str!("../guest/gpu/flake.nix")),
     (
@@ -132,13 +140,7 @@ fn create() -> Result<()> {
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     }
 
-    let mke2fs = std::env::var("MKE2FS").unwrap_or_else(|_| "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs".into());
-    run_checked(Command::new("truncate").args(["-s", DISK_SIZE]).arg(&image))?;
-    run_checked(
-        Command::new(&mke2fs)
-            .args(["-q", "-t", "ext4", "-L", "tpd-linux"])
-            .arg(&image),
-    )?;
+    ext4_image(&image, "tpd-linux")?;
 
     // krun_start_enter takes over the process: the bootstrap VM runs as a child.
     let status = Command::new(std::env::current_exe()?)
@@ -151,6 +153,13 @@ fn create() -> Result<()> {
     }
     println!("created {}", image.display());
     Ok(())
+}
+
+/// A new sparse ext4 disk image of DISK_SIZE.
+fn ext4_image(path: &Path, label: &str) -> Result<()> {
+    let mke2fs = std::env::var("MKE2FS").unwrap_or_else(|_| "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs".into());
+    run_checked(Command::new("truncate").args(["-s", DISK_SIZE]).arg(path))?;
+    run_checked(Command::new(&mke2fs).args(["-q", "-t", "ext4", "-L", label]).arg(path))
 }
 
 fn vm_bootstrap(root: &str, image: &str) -> Result<()> {
@@ -195,45 +204,69 @@ fn gpu_window() -> Result<u64> {
     Ok(((63_488 - ram_rounded_mib) << 20).min(host_memory()?))
 }
 
-/// Boots the root disk and runs the launch agent until the VM is shut down; with a display
+/// The VM every boot of the image shares: root.img (/dev/vda) as root, home.img (/dev/vdb, made
+/// on first use) for /home/tpd, GUEST_DIR at /tpd, the GPU, and init.sh started from the share,
+/// with `env` for it.
+fn boot(dir: &Path, env: &[&str]) -> Result<krun::Vm> {
+    let image = dir.join("root.img");
+    ensure!(image.exists(), "no {}: run `tpd-linux create` first", image.display());
+    let home = dir.join("home.img");
+    if !home.exists() {
+        ext4_image(&home, "tpd-home")?;
+    }
+    let vm = krun::Vm::new(CPUS, RAM_MIB)?;
+    vm.disk("root", path_str(&image)?)?;
+    vm.disk("home", path_str(&home)?)?;
+    vm.root_disk_remount("/dev/vda", "ext4")?;
+    vm.share("tpd", GUEST_DIR)?;
+    vm.console_output(path_str(&dir.join("console.log"))?)?;
+    vm.gpu_venus(gpu_window()?)?;
+    let tz = format!("TZ={}", host_time_zone()?);
+    let mut env = env.to_vec();
+    env.extend(["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", &tz]);
+    vm.exec(
+        "/bin/sh",
+        &["-c", "mkdir -p /tpd && mount -t virtiofs tpd /tpd && exec /bin/sh /tpd/init.sh"],
+        &env,
+    )?;
+    Ok(vm)
+}
+
+/// Boots the image and runs the launch agent until the VM is shut down; with a display
 /// `service`, the VM's display and input are that server's, else its desktop reaches tpd through
 /// waypipe. The guest learns which from TPD_LINUX_DISPLAY (init.sh).
 fn run(display: Option<&str>) -> Result<()> {
     // Before the VM is configured: it takes its display's size from the server.
     let link = display.map(link::Link::connect).transpose()?;
     let dir = dir()?;
-    let image = dir.join("root.img");
-    ensure!(image.exists(), "no {}: run `tpd-linux create` first", image.display());
     let agent = dir.join("agent.sock");
     let _ = std::fs::remove_file(&agent);
-    let vm = krun::Vm::new(CPUS, RAM_MIB)?;
-    vm.disk("root", path_str(&image)?)?;
-    vm.root_disk_remount("/dev/vda", "ext4")?;
-    if link.is_none() {
-        vm.vsock_port(WAYPIPE_PORT, path_str(&dir.join("waypipe.sock"))?, false)?;
-    }
-    vm.vsock_port(AGENT_PORT, path_str(&agent)?, true)?;
-    vm.console_output(path_str(&dir.join("console.log"))?)?;
-    vm.gpu_venus(gpu_window()?)?;
-    let tz = format!("TZ={}", host_time_zone()?);
     let display_env = if link.is_some() {
         "TPD_LINUX_DISPLAY=virtio-gpu"
     } else {
         "TPD_LINUX_DISPLAY=waypipe"
     };
+    let vm = boot(&dir, &[display_env])?;
+    if link.is_none() {
+        vm.vsock_port(WAYPIPE_PORT, path_str(&dir.join("waypipe.sock"))?, false)?;
+    }
+    vm.vsock_port(AGENT_PORT, path_str(&agent)?, true)?;
+    let stats = dir.join("stats.sock");
+    stats::serve(&stats)?;
+    vm.vsock_port(STATS_PORT, path_str(&stats)?, false)?;
     if let Some(link) = link {
         link.attach(&vm)?;
     }
-    vm.exec(
-        "/usr/local/libexec/tpd-linux-init",
-        &[],
-        &["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", &tz, display_env],
-    )?;
-    eprintln!(
-        "tpd-linux: booting {} (console: {})",
-        image.display(),
-        dir.join("console.log").display()
-    );
+    eprintln!("tpd-linux: booting (console: {})", dir.join("console.log").display());
+    match vm.start()? {}
+}
+
+/// Upgrades the image's GPU drivers and desktop from GUEST_DIR's flake in place (init.sh,
+/// TPD_LINUX_TASK=update); the VM powers off when done. No display, no agent: nothing else runs.
+fn update() -> Result<()> {
+    let dir = dir()?;
+    let vm = boot(&dir, &["TPD_LINUX_DISPLAY=none", "TPD_LINUX_TASK=update"])?;
+    eprintln!("tpd-linux: updating (console: {})", dir.join("console.log").display());
     match vm.start()? {}
 }
 
@@ -256,6 +289,7 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("create") => create(),
         Some("run") if args.len() == 1 => krun::ensure_kernel_on_path().and_then(|()| run(None)),
+        Some("update") if args.len() == 1 => krun::ensure_kernel_on_path().and_then(|()| update()),
         Some("run") if args.len() == 3 && args[1] == "--display" => {
             krun::ensure_kernel_on_path().and_then(|()| run(Some(&args[2])))
         }
@@ -267,7 +301,7 @@ fn main() -> Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: tpd-linux create | run [--display <service>] | view --service <name> | exec <command…> | relay <from> <to>"
+                "usage: tpd-linux create | run [--display <service>] | update | view --service <name> | exec <command…> | relay <from> <to>"
             );
             std::process::exit(2);
         }

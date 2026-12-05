@@ -8,11 +8,9 @@ mount -t ext4 /dev/vda /mnt/root
 tar xzpf /tpd/alpine-minirootfs.tar.gz -C /mnt/root
 echo "nameserver 1.1.1.1" > /mnt/root/etc/resolv.conf
 
+# init.sh, launch.sh and session.sh are not installed: `tpd-linux run` shares them from the Mac.
 install -d /mnt/root/usr/local/libexec
 install -m 755 /tpd/guest/provision.sh /mnt/root/usr/local/libexec/tpd-linux-provision
-install -m 755 /tpd/guest/init.sh /mnt/root/usr/local/libexec/tpd-linux-init
-install -m 755 /tpd/guest/launch.sh /mnt/root/usr/local/libexec/tpd-linux-launch
-install -D -m 644 /tpd/guest/session.sh /mnt/root/etc/tpd-linux/session
 install -D -m 644 /tpd/guest/gpu-flake.nix /mnt/root/etc/tpd-linux/gpu/flake.nix
 install -m 644 /tpd/guest/*.patch /mnt/root/etc/tpd-linux/gpu/
 # The desktop's configuration; adduser copies /etc/skel into the new home.

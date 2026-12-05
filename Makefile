@@ -20,7 +20,7 @@ APP ?= ghostty
 
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: help setup build check up guest linux window host-install host-uninstall linux-image deploy user boot desktop now reboot app log status stop require-guest
+.PHONY: help setup build check up guest linux window host-install host-uninstall linux-update linux-image deploy user boot desktop now reboot app log status stop require-guest
 
 help:
 	@echo "make setup         install dependencies, build, create the Linux VM image (once)"
@@ -32,7 +32,8 @@ help:
 	@echo "make window        the Linux VM on a display in a viewer window, Hyprland on it (copy-free path)"
 	@echo "make host-install  install tpd on this Mac (SIP off); then 'sudo tpd-now' hands it to tpd"
 	@echo "make host-uninstall remove everything host-install put on this Mac (SIP stays as it is)"
-	@echo "make linux-image   rebuild the Linux VM image (guest scripts, Nix, GPU drivers)"
+	@echo "make linux-update  upgrade the VM's GPU drivers and Hyprland in place (keeps everything)"
+	@echo "make linux-image   rebuild the VM's system disk (home.img and your Nix packages stay)"
 	@echo "make deploy        build and install into the running guest; restarts tpd"
 	@echo "make user          create ACCOUNT/PASSWORD in the guest ($(ACCOUNT) / $(PASSWORD))"
 	@echo "make boot          guest boots straight into tpd again after make desktop, reboot"
@@ -79,7 +80,15 @@ host-install:
 host-uninstall:
 	sudo sh tpdvm/guest/uninstall-tpd.sh
 
-# The guest scripts, Nix and the GPU drivers live in the image: rebuild it after changing them.
+# The guest scripts come from the repo at every boot (tpd-linux/guest, shared at /tpd); the GPU
+# drivers and Hyprland are upgraded in place from its flake.
+linux-update: build
+	scripts/dev-linux.sh stop
+	$(TPD_LINUX) update
+	@echo "Linux VM updated (make linux or make window starts it)"
+
+# A new system disk (Alpine, Nix, GPU drivers, Hyprland). /home/tpd is on home.img, which stays;
+# the first boot installs your Nix packages again from the list kept there.
 linux-image: build
 	scripts/dev-linux.sh stop
 	rm -f $(HOME)/.tpd/linux/root.img

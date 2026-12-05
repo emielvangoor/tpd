@@ -71,6 +71,14 @@ flowchart LR
 - **Nix**: multi-user Nix in Alpine (daemon started by init, `nixbld` users), a registry pin so
   apps, Hyprland and the GPU drivers share one nixpkgs revision and glibc. Hyprland and its
   programs come from nixpkgs.
+- **What persists**: `/home/tpd` is on its own disk (`home.img`), which no new image touches;
+  its first boot copied the image's home over once. The guest's scripts (`init.sh`, session,
+  launcher, `bin/`) are the repo's `tpd-linux/guest`, shared read-only at `/tpd` and read at every
+  boot; `make linux-update` upgrades the GPU drivers and Hyprland in place from its flake. User
+  tpd's Nix packages live in the image's `/nix`, their list on the home disk: a new image installs
+  them again. A new image is only needed for Alpine itself.
+- **The Mac from inside**: `tpd-stats` in the VM shows the Mac's CPU, memory, swap and battery and
+  the VM process's own CPU (tpd-linux samples them every second and serves them on vsock 6002).
 - **Buffers (development, nested)**: in a macOS guest Hyprland still nests in tpd on aquamarine's
   Wayland backend (`TPD_LINUX_DISPLAY=waypipe`): `zwp_linux_dmabuf_v1` version 4 with a main
   device and `wl_compositor` version 6, GBM output buffers handed over as dma-bufs at tpd's scale

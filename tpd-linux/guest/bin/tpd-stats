@@ -1,0 +1,6 @@
+#!/bin/sh
+# The Mac's CPU, memory, swap and battery, and what the VM itself costs it, from tpd-linux on the
+# Mac (vsock port 6002): `htop` in here only sees the VM.
+#   tpd-stats             once
+#   watch -n 1 tpd-stats  live
+exec socat -u VSOCK-CONNECT:2:6002 -

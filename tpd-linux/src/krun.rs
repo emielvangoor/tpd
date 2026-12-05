@@ -10,6 +10,7 @@ unsafe extern "C" {
     fn krun_set_vm_config(ctx: u32, num_vcpus: u8, ram_mib: u32) -> i32;
     fn krun_set_root(ctx: u32, root_path: *const c_char) -> i32;
     fn krun_add_disk(ctx: u32, block_id: *const c_char, disk_path: *const c_char, read_only: bool) -> i32;
+    fn krun_add_virtiofs3(ctx: u32, tag: *const c_char, path: *const c_char, shm_size: u64, read_only: bool) -> i32;
     fn krun_set_root_disk_remount(
         ctx: u32,
         device: *const c_char,
@@ -219,6 +220,13 @@ impl Vm {
     pub fn disk(&self, id: &str, path: &str) -> Result<()> {
         check("krun_add_disk", unsafe {
             krun_add_disk(self.ctx, c(id).as_ptr(), c(path).as_ptr(), false)
+        })
+    }
+
+    /// A read-only host directory the guest mounts by `tag` (virtiofs), without a DAX window.
+    pub fn share(&self, tag: &str, path: &str) -> Result<()> {
+        check("krun_add_virtiofs3", unsafe {
+            krun_add_virtiofs3(self.ctx, c(tag).as_ptr(), c(path).as_ptr(), 0, true)
         })
     }
 
